@@ -35,11 +35,11 @@ func classify(ctx context.Context, err error, rec *statusRecorder, connecting bo
 	}
 	switch {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return output.Newf(output.CodeAuth, "endpoint rejected the API key (HTTP %d)", status)
+		return output.Newf(output.CodeAuth, "endpoint rejected the credentials (HTTP %d)", status)
 	case status == http.StatusTooManyRequests:
 		return output.New(output.CodeRateLimited, "endpoint rate limit exceeded (HTTP 429)")
 	case status == http.StatusNotFound && connecting:
-		return output.New(output.CodeConfig, "endpoint not found (HTTP 404): check the URL, it should look like https://host/metamcp/<endpoint>/mcp")
+		return output.New(output.CodeConfig, "endpoint not found (HTTP 404): check the Streamable HTTP URL")
 	case status >= 500:
 		e := output.Newf(output.CodeServer, "server error (HTTP %d): %v", status, err)
 		if connecting {

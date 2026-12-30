@@ -1,4 +1,4 @@
-// Package config stores the endpoint URL and API key and resolves the
+// Package config stores an endpoint and its authentication settings and resolves the
 // effective values with precedence flag > environment > config file.
 package config
 
@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -146,7 +147,12 @@ func Resolve(flagURL string) (*Resolved, error) {
 	}
 	// Never combine a partial environment override with stored credentials.
 	e := FromEnv()
-	if e.HasAuth() && (flagURL == "" || e.URL == "" || flagURL == e.URL) {
+	// A legacy key exported by an old shell profile must not go to a
+	// portal selected only by its file. Require a URL to switch schemes.
+	if e.URL == "" && f.URL == r.URL && (f.ClientID != "" || f.Bearer != "") && e.APIKey != "" && e.ClientID == "" && e.ClientSecret == "" && e.Bearer == "" {
+		e.APIKey = ""
+	}
+	if e.HasAuth() && (flagURL == "" || flagURL == e.URL || (e.URL == "" && (f.URL == "" || f.URL == flagURL))) {
 		f = e
 		r.KeySource = "env"
 	} else if f.HasAuth() && r.URL == f.URL {
@@ -155,15 +161,23 @@ func Resolve(flagURL string) (*Resolved, error) {
 		return r, nil
 	}
 	r.APIKey, r.Bearer, r.ClientID, r.ClientSecret = f.APIKey, f.Bearer, f.ClientID, f.ClientSecret
-	return r, f.ValidateAuth()
+	if err := f.ValidateAuth(); err != nil {
+		return nil, err
+	}
+	return r, validateTransport(r.URL, r.Bearer != "" || r.ClientID != "")
 }
 
 func FromEnv() *File {
-	return &File{URL: os.Getenv(EnvURL), APIKey: os.Getenv(EnvAPIKey), Bearer: os.Getenv(EnvBearer), ClientID: os.Getenv(EnvID), ClientSecret: os.Getenv(EnvSecret)}
+	return &File{
+		URL: os.Getenv(EnvURL), APIKey: os.Getenv(EnvAPIKey), Bearer: os.Getenv(EnvBearer),
+		ClientID: os.Getenv(EnvID), ClientSecret: os.Getenv(EnvSecret),
+	}
 }
+
 func (f *File) HasAuth() bool {
 	return f.APIKey != "" || f.Bearer != "" || f.ClientID != "" || f.ClientSecret != ""
 }
+
 func (f *File) ValidateAuth() error {
 	if (f.ClientID == "") != (f.ClientSecret == "") {
 		return output.New(output.CodeConfig, "set both MCLI_CF_CLIENT_ID and MCLI_CF_CLIENT_SECRET")
@@ -175,6 +189,17 @@ func (f *File) ValidateAuth() error {
 		if strings.ContainsAny(v, "\r\n\x00") || strings.TrimSpace(v) != v {
 			return output.New(output.CodeConfig, "invalid authentication header")
 		}
+	}
+	return validateTransport(f.URL, f.Bearer != "" || f.ClientID != "")
+}
+
+func validateTransport(endpoint string, protected bool) error {
+	if !protected || endpoint == "" {
+		return nil
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || (u.Scheme != "https" && u.Hostname() != "localhost" && !net.ParseIP(u.Hostname()).IsLoopback()) {
+		return output.New(output.CodeConfig, "Bearer and CF Access require HTTPS except on loopback")
 	}
 	return nil
 }

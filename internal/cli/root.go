@@ -20,11 +20,18 @@ import (
 	"github.com/ZeroPointSix/metamcp-cli/internal/version"
 )
 
-const rootLong = `mcli gives agents and scripts access to a MetaMCP endpoint from the shell.
+const rootLong = `mcli connects to a Streamable HTTP MCP endpoint from the shell.
 
-Two commands do the work:
-  search    find upstream tools (returns tool cards with TypeScript signatures)
-  execute   run a TypeScript/JavaScript script that calls those tools on the server
+  call      invoke an advertised tool with JSON from a file or stdin
+  search    look up tools by keyword or through the gateway
+  execute   run a TypeScript/JavaScript function body on a Code Mode server
+
+Set MCLI_URL and, when required, MCLI_BEARER_TOKEN or the pair
+MCLI_CF_CLIENT_ID and MCLI_CF_CLIENT_SECRET. Use mcli config import to
+verify and save the environment. Portal scripts use codemode.<tool>(args).
+Run mcli tools for the HTTP surface and mcli search for portal child tools.
+
+MetaMCP API-key mode:
 
 Shortcuts and checks:
   tools     list tool names per server from the catalog (seconds; search takes ~20 s)

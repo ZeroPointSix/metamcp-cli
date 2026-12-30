@@ -32,56 +32,63 @@ type invocation struct {
 
 func (a *app) callCommand() *cobra.Command {
 	var code string
-	cmd := &cobra.Command{Use: "call <tool> [args.json|-]", Short: "Call one advertised MCP tool with a JSON object (default {})", Args: cobra.RangeArgs(1, 2), RunE: func(cmd *cobra.Command, argv []string) error {
-		cfg, err := a.resolve()
-		if err != nil {
-			return a.setResult(output.Fail(err))
-		}
-		args := map[string]json.RawMessage{}
-		if cmd.Flags().Changed("code") {
-			if len(argv) != 1 {
-				return output.New(output.CodeUsage, "--code and an argument file are mutually exclusive")
-			}
-			args["code"], _ = json.Marshal(code)
-		} else if len(argv) == 2 {
-			data, _, err := script.Read(argv[1], a.stdin)
+	cmd := &cobra.Command{
+		Use:   "call <tool> [args.json|-]",
+		Short: "Call one advertised MCP tool with a JSON object (default {})",
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, argv []string) error {
+			cfg, err := a.resolve()
 			if err != nil {
 				return a.setResult(output.Fail(err))
 			}
-			if json.Unmarshal(data, &args) != nil || args == nil {
-				return output.New(output.CodeUsage, "expected a JSON object")
+			args := map[string]json.RawMessage{}
+			if cmd.Flags().Changed("code") {
+				if len(argv) != 1 {
+					return output.New(output.CodeUsage, "--code and an argument file are mutually exclusive")
+				}
+				args["code"], _ = json.Marshal(code)
+			} else if len(argv) == 2 {
+				data, _, err := script.Read(argv[1], a.stdin)
+				if err != nil {
+					return a.setResult(output.Fail(err))
+				}
+				if json.Unmarshal(data, &args) != nil || args == nil {
+					return output.New(output.CodeUsage, "expected a JSON object")
+				}
 			}
-		}
-		return a.setResult(remote(cmd.Context(), cfg, "call", invocation{argv[0], args}, verifyTimeout))
-	}}
+			return a.setResult(remote(cmd.Context(), cfg, "call", invocation{argv[0], args}, verifyTimeout))
+		}}
 	cmd.Flags().StringVar(&code, "code", "", "portal compatibility: non-secret Code Mode function; prefer JSON on stdin")
 	return cmd
 }
 
 func (a *app) importCommand() *cobra.Command {
 	var portal bool
-	cmd := &cobra.Command{Use: "import", Args: cobra.NoArgs, Short: "Verify and save MCLI_URL and credentials from the environment (0600)", RunE: func(cmd *cobra.Command, _ []string) error {
-		f := config.FromEnv()
-		if err := config.ValidateURL(f.URL); err != nil {
-			return a.setResult(output.Fail(err))
-		}
-		if err := f.ValidateAuth(); err != nil {
-			return a.setResult(output.Fail(err))
-		}
-		if !f.HasAuth() {
-			return output.New(output.CodeConfig, "no authentication variables set")
-		}
-		cfg := &config.Resolved{URL: f.URL, APIKey: f.APIKey, Bearer: f.Bearer, ClientID: f.ClientID, ClientSecret: f.ClientSecret}
-		res := remote(cmd.Context(), cfg, "verify", portal, verifyTimeout)
-		if !res.OK {
-			return a.setResult(res)
-		}
-		path, err := config.Save(f)
-		if err != nil {
-			return a.setResult(output.Fail(err))
-		}
-		return a.setResult(output.SuccessValue(map[string]any{"path": path, "verified": true}))
-	}}
+	cmd := &cobra.Command{
+		Use: "import", Args: cobra.NoArgs,
+		Short: "Verify and save MCLI_URL and credentials from the environment (0600)",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			f := config.FromEnv()
+			if err := config.ValidateURL(f.URL); err != nil {
+				return a.setResult(output.Fail(err))
+			}
+			if err := f.ValidateAuth(); err != nil {
+				return a.setResult(output.Fail(err))
+			}
+			if !f.HasAuth() {
+				return output.New(output.CodeConfig, "no authentication variables set")
+			}
+			cfg := &config.Resolved{URL: f.URL, APIKey: f.APIKey, Bearer: f.Bearer, ClientID: f.ClientID, ClientSecret: f.ClientSecret}
+			res := remote(cmd.Context(), cfg, "verify", portal, verifyTimeout)
+			if !res.OK {
+				return a.setResult(res)
+			}
+			path, err := config.Save(f)
+			if err != nil {
+				return a.setResult(output.Fail(err))
+			}
+			return a.setResult(output.SuccessValue(map[string]any{"path": path, "verified": true}))
+		}}
 	cmd.Flags().BoolVar(&portal, "portal", false, "require both portal Code Mode tools before replacing the file")
 	return cmd
 }
@@ -110,10 +117,24 @@ func (ts toolSet) lookup(name string) string {
 	return ""
 }
 
-func remote(parent context.Context, cfg *config.Resolved, op string, args any, timeout time.Duration) *output.Result {
+func remote(parent context.Context, cfg *config.Resolved, op string, args any, timeout time.Duration) (result *output.Result) {
+	// Proxies and servers sometimes echo rejected headers in an RPC error.
+	defer func() {
+		if result == nil || result.Error == nil {
+			return
+		}
+		for _, s := range []string{cfg.APIKey, cfg.Bearer, cfg.ClientID, cfg.ClientSecret} {
+			if s != "" {
+				result.Error.Message = strings.ReplaceAll(result.Error.Message, s, "[redacted]")
+			}
+		}
+	}()
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	conn := mcpconn.New(mcpconn.Options{URL: cfg.URL, APIKey: cfg.APIKey, Bearer: cfg.Bearer, ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret})
+	conn := mcpconn.New(mcpconn.Options{
+		URL: cfg.URL, APIKey: cfg.APIKey, Bearer: cfg.Bearer,
+		ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret,
+	})
 	defer conn.Close()
 	var ts toolSet
 	ts, err := conn.ListTools(ctx)
@@ -141,7 +162,10 @@ func remote(parent context.Context, cfg *config.Resolved, op string, args any, t
 		for _, t := range ts {
 			names = append(names, t.Name)
 		}
-		return output.SuccessValue(map[string]any{"backend": kind, "endpoint": cfg.URL, "server": st.ServerName, "version": st.ServerVersion, "protocol_version": st.ProtocolVersion, "tools": names})
+		return output.SuccessValue(map[string]any{
+			"backend": kind, "endpoint": cfg.URL, "server": st.ServerName, "version": st.ServerVersion,
+			"protocol_version": st.ProtocolVersion, "tools": names,
+		})
 	case "call":
 		req := args.(invocation)
 		name := ts.lookup(req.name)
@@ -152,7 +176,7 @@ func remote(parent context.Context, cfg *config.Resolved, op string, args any, t
 	case ops.OpExecute:
 		exec := args.(ops.ExecuteArgs)
 		if portal {
-			code := "/* @codemode unwrap-mcp-results */ async () => {\n" + exec.Code + "\n}"
+			code := portalExecute + exec.Code + "\n}"
 			return ops.Call(ctx, conn, execute, map[string]string{"code": code})
 		}
 		if meta {
@@ -181,15 +205,33 @@ func remote(parent context.Context, cfg *config.Resolved, op string, args any, t
 	}
 	// tools and schema describe the actual HTTP surface. Search drills into
 	// the portal's child catalog; schema can also describe those children.
-	if portal && (op == ops.OpSearch || (op == "schema" && !ts.hasAll(q.Names))) {
+	return ts.catalog(ctx, conn, op, q, search, portal)
+}
+
+func (ts toolSet) catalog(ctx context.Context, conn *mcpconn.Conn, op string, q query, search string, portal bool) *output.Result {
+	childCategory := op == "tools" && q.Category != "" && q.Category != "portal"
+	childSchema := op == "schema" && !ts.hasAll(q.Names)
+	if portal && (op == ops.OpSearch || childCategory || childSchema) {
 		data, err := json.Marshal(q)
 		if err != nil {
 			return output.Fail(err)
 		}
 		code := "async () => { const q = " + string(data) + ";\n" + portalSearch + "\n}"
-		return ops.Call(ctx, conn, search, map[string]string{"code": code})
+		res := ops.Call(ctx, conn, search, map[string]string{"code": code})
+		if res.OK && op == "schema" {
+			var out struct{ Tools []listedTool }
+			if json.Unmarshal(res.Data, &out) != nil {
+				return output.Fail(output.New(output.CodeProtocol, "invalid portal catalog response"))
+			}
+			for _, n := range q.Names {
+				if !slices.ContainsFunc(out.Tools, func(t listedTool) bool { return t.Name == n }) {
+					return output.Fail(output.Newf(output.CodeToolNotFound, "no child tool %q; request facade schemas separately", n))
+				}
+			}
+		}
+		return res
 	}
-	if op == "schema" && !ts.hasAll(q.Names) {
+	if childSchema {
 		return output.Fail(output.New(output.CodeToolNotFound, "unknown tool; run mcli tools"))
 	}
 	items := make([]*mcp.Tool, 0)
@@ -221,6 +263,18 @@ func (ts toolSet) hasAll(names []string) bool {
 	return true
 }
 
+// Only translate the unambiguous server/tool separator. Preserve native
+// codemode access for aliases, different gateway catalogs and raw names.
+const portalExecute = `/* @codemode unwrap-mcp-results */ async () => {
+const tools = new Proxy({
+  call: (name, args = {}) => codemode[name.replace("__", "_")](args)
+}, {
+  get: (target, server) => server === "call" ? target.call : new Proxy({}, {
+    get: (_, method) => (args = {}) => codemode[server + "_" + method](args)
+  })
+});
+`
+
 // Query values are always JSON literals. Limit results before they cross
 // the portal boundary; the complete child catalog can be several MB.
 const portalSearch = `
@@ -228,6 +282,6 @@ const tools = (await codemode.tools()).filter(t => {
   if (q.names) return q.names.includes(t.name);
   if (q.category && !t.name.startsWith(q.category + "_")) return false;
   const text = (t.name + " " + (t.description || "")).toLowerCase();
-  return q.words.every(word => text.includes(word));
-}).slice(0, q.limit || q.names.length);
+  return (q.words || []).every(word => text.includes(word));
+}).slice(0, q.limit || undefined);
 return { count: tools.length, tools: q.names ? tools : tools.map(t => ({name:t.name, description:t.description})) };`

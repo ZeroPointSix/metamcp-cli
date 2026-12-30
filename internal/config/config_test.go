@@ -16,6 +16,9 @@ func setup(t *testing.T) string {
 	t.Setenv(EnvConfig, path)
 	t.Setenv(EnvURL, "")
 	t.Setenv(EnvAPIKey, "")
+	t.Setenv(EnvID, "")
+	t.Setenv(EnvSecret, "")
+	t.Setenv(EnvBearer, "")
 	return path
 }
 
@@ -59,6 +62,36 @@ func TestResolvePrecedence(t *testing.T) {
 	r, _ = Resolve("https://flag/metamcp/e/mcp")
 	if r.URL != "https://flag/metamcp/e/mcp" || r.URLSource != "flag" {
 		t.Fatalf("flag: %+v", r)
+	}
+}
+
+func TestCredentialsBoundToURL(t *testing.T) {
+	setup(t)
+	path, err := Save(&File{URL: "https://first/mcp", ClientID: "id", ClientSecret: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvURL, "https://second/mcp")
+	r, err := Resolve("")
+	if err != nil || r.ClientSecret != "" || r.ClientID != "" {
+		t.Fatal("credential reused")
+	}
+	t.Setenv(EnvBearer, "bearer")
+	r, err = Resolve("https://third/mcp")
+	if err != nil || r.Bearer != "" {
+		t.Fatal("environment credentials followed flag URL")
+	}
+	t.Setenv(EnvID, "id")
+	if _, err := Resolve(""); err == nil {
+		t.Fatal("incomplete pair accepted")
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(path, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(); err == nil {
+			t.Fatal("world-readable profile accepted")
+		}
 	}
 }
 

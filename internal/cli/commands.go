@@ -31,7 +31,7 @@ const verifyTimeout = 60 * time.Second
 func (a *app) configCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "config",
-		Short: "Show or change the endpoint URL and API key",
+		Short: "Show, set or import endpoint credentials",
 	}
 	var (
 		setURL   string
@@ -235,9 +235,11 @@ func (a *app) executeCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "execute <file.ts|file.js|->",
 		Short: "Run a TypeScript/JavaScript tool script on the server",
-		Long: `Run a script in MetaMCP's Code Mode sandbox. "-" reads the script from stdin.
+		Long: `Run a script in a Code Mode sandbox. "-" reads the script from stdin.
+On a CF portal, use return await codemode.github_get_me({}); the CLI wraps
+the script as an async function. No script is evaluated on the local host.
 
-The script is a function body: top-level await, "return" the result. Tools are
+On MetaMCP, the script is a function body: top-level await, "return" the result. Tools are
 reached only through the global "tools" object:
   await tools.<server>.<tool>(args)        // signature from "mcli search"
   await tools.VPS["run-script"](args)      // names with "-" need brackets

@@ -1,0 +1,168 @@
+package e2e
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+// A separate HTTP peer exercises the built binary and official SDK. It does
+// not use the project's MetaMCP fixture or evaluate client-supplied scripts.
+func TestRemote(t *testing.T) {
+	for _, mode := range []string{"portal", "hyphen", "ordinary"} {
+		t.Run(mode, func(t *testing.T) {
+			var requests, closed, calls atomic.Int32
+			portal := mode != "ordinary"
+			advertised := func(n string) string {
+				if mode == "hyphen" {
+					return strings.ReplaceAll(n, "_", "-")
+				}
+				return n
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				h := r.Header
+				if h.Get("Authorization") != "Bearer test-bearer" || h.Get("X-API-Key") != "" || (portal && (h.Get("CF-Access-Client-Id") != "test-id" || h.Get("CF-Access-Client-Secret") != "test-secret")) || (!portal && h.Get("CF-Access-Client-Id") != "") {
+					t.Error("wrong authentication headers")
+					w.WriteHeader(401)
+					return
+				}
+				if r.Method == "DELETE" {
+					closed.Add(1)
+					w.WriteHeader(204)
+					return
+				}
+				var req struct {
+					ID     any
+					Method string
+					Params struct {
+						Name      string
+						Cursor    string
+						Arguments map[string]string
+					}
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+					return
+				}
+				if req.Method != "initialize" && h.Get("Mcp-Session-Id") != "sid" {
+					t.Error("lost MCP session")
+				}
+				var result any
+				switch req.Method {
+				case "initialize":
+					requests.Add(1)
+					w.Header().Set("Mcp-Session-Id", "sid")
+					result = json.RawMessage(`{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"sample","version":"1"}}`)
+				case "notifications/initialized":
+					w.WriteHeader(202)
+					return
+				case "tools/list":
+					names := []string{"example.read"}
+					resp := map[string]any{}
+					if portal {
+						if req.Params.Cursor == "" {
+							names = []string{"portal_codemode_search"}
+							resp["nextCursor"] = "more"
+						} else {
+							names = []string{"portal_codemode_execute", "portal_list_servers"}
+						}
+					}
+					var defs []any
+					for _, n := range names {
+						defs = append(defs, map[string]any{"name": advertised(n), "inputSchema": map[string]string{"type": "object"}})
+					}
+					resp["tools"] = defs
+					result = resp
+				case "tools/call":
+					calls.Add(1)
+					a := req.Params.Arguments
+					code := a["code"]
+					switch req.Params.Name {
+					case advertised("portal_codemode_search"):
+						if len(a) != 1 || !strings.Contains(code, "codemode.tools()") || !strings.Contains(code, `a\"b`) {
+							t.Error("unexpected search program")
+						}
+					case advertised("portal_codemode_execute"):
+						if len(a) != 1 || !strings.HasPrefix(code, "/* @codemode unwrap-mcp-results */ async () => {") || !strings.Contains(code, "codemode.example_read") {
+							t.Error("unexpected execute program")
+						}
+					case advertised("portal_list_servers"):
+						if len(a) != 0 {
+							t.Error("unexpected parameters")
+						}
+					case "example.read":
+						if a["arg"] != "hello" {
+							t.Error("missing input")
+						}
+					default:
+						t.Error("wrong tool name")
+					}
+					result = json.RawMessage(`{"content":[{"type":"text","text":"{\"value\":42}"}]}`)
+				default:
+					t.Errorf("unexpected method %q", req.Method)
+					w.WriteHeader(400)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+			}))
+			defer srv.Close()
+			e := newEnv(t, "MCLI_API_KEY=", "MCLI_URL="+srv.URL+"/mcp", "MCLI_BEARER_TOKEN=test-bearer")
+			if portal {
+				e.vars = append(e.vars, "MCLI_CF_CLIENT_ID=test-id", "MCLI_CF_CLIENT_SECRET=test-secret")
+				e.mustOK("", "config", "import", "--portal")
+				e.vars = append(e.vars, "MCLI_CF_CLIENT_ID=", "MCLI_CF_CLIENT_SECRET=", "MCLI_BEARER_TOKEN=", "MCLI_URL=", "MCLI_API_KEY=stale")
+				e.mustOK("", "search", `a"b`)
+				e.mustOK("return await codemode.example_read({});", "execute", "-")
+				e.mustOK("", "call", "portal-list-servers")
+				if calls.Load() != 3 {
+					t.Fatal("expected three distinct calls")
+				}
+			} else {
+				e.mustOK("", "schema", "example.read")
+				if !strings.Contains(e.mustOK("", "search", "read").stdout, "example.read") {
+					t.Fatal("missing result")
+				}
+				if !strings.Contains(e.mustOK(`{"arg":"hello"}`, "call", "example.read", "-").stdout, "42") {
+					t.Fatal("missing tool result")
+				}
+				if errCode(e.run("return 42;", "execute", "-")) != "E_FACADE" || calls.Load() != 1 {
+					t.Fatal("must not emulate Code Mode locally")
+				}
+				if errCode(e.run("[]", "call", "example.read", "-")) != "E_USAGE" {
+					t.Fatal("invalid arguments accepted")
+				}
+			}
+			for _, args := range [][]string{{"tools"}, {"doctor"}, {"config", "show"}} {
+				r := e.mustOK("", args...)
+				for _, v := range []string{"test-id", "test-secret", "test-bearer"} {
+					if strings.Contains(r.stdout+r.stderr, v) {
+						t.Fatal("auth material in output")
+					}
+				}
+			}
+			if requests.Load() == 0 || closed.Load() != requests.Load() {
+				t.Fatal("expected one DELETE per initialized session")
+			}
+		})
+	}
+}
+
+func TestRejectRedirectAndPartialAuth(t *testing.T) {
+	var hit atomic.Bool
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hit.Store(true) }))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, 307) }))
+	defer srv.Close()
+	e := newEnv(t, "MCLI_API_KEY=", "MCLI_URL="+srv.URL, "MCLI_CF_CLIENT_ID=test-id")
+	if errCode(e.run("", "tools")) != "E_CONFIG" {
+		t.Fatal("partial header pair accepted")
+	}
+	e.vars = append(e.vars, "MCLI_CF_CLIENT_SECRET=test-secret")
+	if e.run("", "tools").exit == 0 || hit.Load() {
+		t.Fatal("redirect followed")
+	}
+}

@@ -1,6 +1,30 @@
-# mcli — MetaMCP CLI
+# mcli：通用 Streamable HTTP MCP CLI
 
-让 Agent 在「能装 npm 包、但配不了 MCP」的环境里，通过终端使用 MetaMCP：一个 Go 单二进制，核心命令是 `config / search / execute`，另有 `tools / schema`（读目录、读 Schema 的快捷方式）和 `doctor`（端点自检）。工具发现、权限、审计、Hook、Code Mode 执行全部仍在 MetaMCP 服务端完成，mcli 只是一个普通的 MCP Streamable HTTP 客户端。
+单个 Go 二进制连接远程 MCP、Cloudflare MCP Portal 或 MetaMCP。直接使用 Release 不需要包管理器。在环境中设置 `MCLI_URL` 后选择鉴权方式；不要把密钥放进 URL、命令行、脚本、`--note` 或日志。
+
+| 连接方式 | 鉴权环境变量 | 命令行为 |
+| --- | --- | --- |
+| 普通 MCP | 无鉴权，或 `MCLI_BEARER_TOKEN`（Authorization: Bearer），或 `MCLI_API_KEY`（X-API-Key） | `tools` / `schema` / `search` 遍历 tools/list；`call NAME [文件或 -]` 发送 JSON 对象（默认 {}）。没有 Code Mode 时拒绝 execute。 |
+| CF Portal | `MCLI_CF_CLIENT_ID` + `MCLI_CF_CLIENT_SECRET`，分别发送 CF-Access-Client-Id 和 CF-Access-Client-Secret；可叠加 Bearer | 按公布名称调用 `portal_codemode_search` 和 `portal_codemode_execute`，也认连字符拼写。`tools` 列门面；`tools --category github`、`search` 查询子工具；`schema` 可分别查门面或子工具。 |
+| 旧 MetaMCP | `MCLI_API_KEY` | `/metamcp/` 路径保留 daemon、搜索排名、声明、探针和脚本语义。其他路径发现 search_tools + execute 时也支持直连。 |
+
+`mcli config import` 从环境验证并原子写入 0600 文件；加 `--portal` 强制校验两个 Code Mode 工具。`MCLI_CONFIG` 指定独立文件。切换时一起更改地址和认证变量，清除旧方案变量。环境凭证整体覆盖，不与文件拼接；不同 URL 不复用文件凭证，不跟随 HTTP 重定向。CF 和 Bearer 要求 HTTPS（本地回环测试除外）。
+
+```bash
+# 门户示例，认证从环境或已导入的配置读取
+mcli doctor
+mcli call portal-list-servers
+mcli search github_get_me --limit 1
+mcli schema github_get_me
+mcli execute - <<'JS'
+const me = await tools.github.get_me({});
+return { authenticated: !!me.login };
+JS
+```
+
+门户执行保留原生 `codemode.github_get_me({})`，并将 `tools.github.get_me({})`、`tools.call("github__get_me", {})` 映射到同名工具。仅转换分隔符，不保证两端目录完全相同。脚本由服务端执行，CLI 自动补充 async 包装和 unwrap 注释。门户搜索为关键字匹配，不支持 MetaMCP 的语义搜索、游标或脚本内 tools.list。直连 doctor 只握手并列工具，不调用子工具。若仅需透传，`mcli call NAME -` 从 stdin 读 JSON。
+
+## MetaMCP 旧网关
 
 ```text
 Agent / Shell
