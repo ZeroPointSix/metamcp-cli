@@ -63,18 +63,20 @@ show search_tools and execute). Use --no-verify to skip that check.`,
 				if err := config.ValidateURL(setURL); err != nil {
 					return a.setResult(output.Fail(err))
 				}
-				f.URL = setURL
+				if f.URL != setURL {
+					f = &config.File{URL: setURL}
+				}
 			}
 			if keyStdin {
 				key, err := a.readKey()
 				if err != nil {
 					return a.setResult(output.Fail(err))
 				}
-				f.APIKey = key
+				f = &config.File{URL: f.URL, APIKey: key}
 			}
 
 			key := f.APIKey
-			if key == "" {
+			if !f.HasAuth() && f.URL == os.Getenv(config.EnvURL) {
 				key = os.Getenv(config.EnvAPIKey)
 			}
 			data := map[string]any{"url": f.URL, "api_key": config.MaskKey(f.APIKey), "verified": false}
@@ -118,10 +120,11 @@ show search_tools and execute). Use --no-verify to skip that check.`,
 				"url_source":     cfg.URLSource,
 				"api_key":        config.MaskKey(cfg.APIKey),
 				"api_key_source": cfg.KeySource,
+				"cf_access":      cfg.ClientID != "", "bearer": cfg.Bearer != "",
 			}))
 		},
 	}
-	cmd.AddCommand(set, show)
+	cmd.AddCommand(set, show, a.importCommand())
 	return cmd
 }
 

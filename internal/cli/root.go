@@ -126,7 +126,7 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 func (a *app) rootCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "mcli",
-		Short:         "Search and call MetaMCP tools from the command line",
+		Short:         "Search and call MCP tools over Streamable HTTP",
 		Long:          rootLong,
 		Version:       version.Version,
 		SilenceUsage:  true,
@@ -144,7 +144,7 @@ func (a *app) rootCommand() *cobra.Command {
 	pf.StringVar(&a.flagURL, "url", "", "endpoint URL for this invocation (overrides MCLI_URL and the config file)")
 	pf.BoolVar(&a.noDaemon, "no-daemon", false, "run in-process without the background daemon (same as MCLI_NO_DAEMON=1)")
 
-	root.AddCommand(a.configCommand(), a.searchCommand(), a.executeCommand(), a.toolsCommand(), a.schemaCommand(),
+	root.AddCommand(a.configCommand(), a.callCommand(), a.searchCommand(), a.executeCommand(), a.toolsCommand(), a.schemaCommand(),
 		a.doctorCommand(), a.versionCommand(), a.daemonCommand(), a.internalDaemonCommand())
 	return root
 }

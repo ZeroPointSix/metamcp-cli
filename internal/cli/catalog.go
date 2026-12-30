@@ -81,6 +81,9 @@ Names are logical names, "<server>__<tool>". Copy them exactly: many contain
 			if err != nil {
 				return a.setResult(output.Fail(err))
 			}
+			if !cfg.Legacy() {
+				return a.setResult(remote(cmd.Context(), cfg, "tools", query{Category: category, Declarations: declarations}, catalogTimeout))
+			}
 			res := a.runScript(cmd.Context(), cfg, catalog.ToolsScript,
 				map[string]any{"category": category, "declaration": declarations}, catalogTimeout, "mcli tools")
 			if !res.OK {
@@ -199,6 +202,9 @@ exist, the error lists spellings that do (for example "_" swapped for "-").`,
 			cfg, err := a.resolve()
 			if err != nil {
 				return a.setResult(output.Fail(err))
+			}
+			if !cfg.Legacy() {
+				return a.setResult(remote(cmd.Context(), cfg, "schema", query{Names: args}, catalogTimeout))
 			}
 			res := a.runScript(cmd.Context(), cfg, catalog.SchemaScript,
 				map[string]any{"names": names, "variants": variants}, catalogTimeout, "mcli schema")

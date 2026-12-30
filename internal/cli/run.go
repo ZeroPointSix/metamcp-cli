@@ -22,6 +22,9 @@ const ipcSlack = 5 * time.Second
 // can be reached. The fallback only happens when the request was never
 // delivered: re-running an execute whose outcome is unknown could repeat a write.
 func (a *app) run(ctx context.Context, cfg *config.Resolved, op string, args any, timeoutMS int) *output.Result {
+	if !cfg.Legacy() {
+		return remote(ctx, cfg, op, args, ops.Deadline(op, timeoutMS))
+	}
 	if !a.daemonDisabled() {
 		res, err := a.viaDaemon(ctx, cfg, op, args, timeoutMS)
 		switch {
