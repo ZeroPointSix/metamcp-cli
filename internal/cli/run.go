@@ -23,7 +23,7 @@ const ipcSlack = 5 * time.Second
 // delivered: re-running an execute whose outcome is unknown could repeat a write.
 func (a *app) run(ctx context.Context, cfg *config.Resolved, op string, args any, timeoutMS int) (result *output.Result) {
 	if !cfg.Legacy() {
-		return remote(ctx, cfg, op, args, ops.Deadline(op, timeoutMS))
+		return a.remote(ctx, cfg, op, args, ops.Deadline(op, timeoutMS))
 	}
 	defer func() { redactDiagnostics(cfg, result) }()
 	if !a.daemonDisabled() {

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/ZeroPointSix/metamcp-cli/test/fakeserver"
 )
 
 // A separate HTTP peer exercises the built binary and official SDK. It does
@@ -86,13 +88,24 @@ func TestRemote(t *testing.T) {
 						result = map[string]any{"isError": true, "content": []any{map[string]string{"type": "text", "text": msg}}}
 						break
 					}
+					result = json.RawMessage(`{"content":[{"type":"text","text":"{\"value\":42}"}]}`)
 					switch req.Params.Name {
 					case advertised("portal_codemode_search"):
-						if len(a) != 1 || !strings.Contains(code, "codemode.tools()") || !strings.Contains(code, `a\"b`) {
+						if len(a) != 1 || !strings.Contains(code, "codemode.tools()") {
 							t.Error("unexpected search program")
 						}
+						if strings.Contains(code, `"category":"github"`) || strings.Contains(code, `"names":["github_get_me"]`) {
+							result = json.RawMessage(`{"content":[],"structuredContent":{"count":1,"tools":[{"name":"github_get_me","inputSchema":{"type":"object"}}]}}`)
+							break
+						}
+						if !strings.Contains(code, `a\"b`) {
+							t.Error("unescaped query or unexpected child filter")
+						}
 					case advertised("portal_codemode_execute"):
-						if len(a) != 1 || !strings.HasPrefix(code, "/* @codemode unwrap-mcp-results */ async () => {") || !strings.Contains(code, "codemode.example_read") {
+						if code == "async () => 42" && len(a) == 1 {
+							break
+						}
+						if len(a) != 1 || !strings.HasPrefix(code, "/* @codemode unwrap-mcp-results */ async () => {") || !(strings.Contains(code, "codemode.example_read") || strings.Contains(code, "tools.github.get_me")) {
 							t.Error("unexpected execute program")
 						}
 					case advertised("portal_list_servers"):
@@ -106,7 +119,6 @@ func TestRemote(t *testing.T) {
 					default:
 						t.Error("wrong tool name")
 					}
-					result = json.RawMessage(`{"content":[{"type":"text","text":"{\"value\":42}"}]}`)
 				default:
 					t.Errorf("unexpected method %q", req.Method)
 					w.WriteHeader(400)
@@ -132,8 +144,26 @@ func TestRemote(t *testing.T) {
 				if calls.Load() != 3 {
 					t.Fatal("expected three distinct calls")
 				}
+				facades := e.mustOK("", "tools", "--category", "portal").json["data"].(map[string]any)
+				if facades["count"] != float64(3) || calls.Load() != 3 {
+					t.Fatal("facade category must use the local list")
+				}
+				if !strings.Contains(e.mustOK("", "tools", "--category", "github").stdout, "github_get_me") {
+					t.Fatal("child category missing")
+				}
+				if !strings.Contains(e.mustOK("", "schema", "", " github_get_me ", "github_get_me").stdout, "inputSchema") {
+					t.Fatal("child schema missing")
+				}
+				e.mustOK("", "call", "portal-codemode-execute", "--code", "async () => 42")
+				e.mustOK("return await tools.github.get_me({});", "execute", "-")
+				if calls.Load() != 7 {
+					t.Fatal("wrong number of portal calls")
+				}
 			} else {
-				e.mustOK("", "schema", "example.read")
+				e.mustOK("", "schema", "", " example.read ", "example.read")
+				if errCode(e.run("", "schema", "  ")) != "E_USAGE" {
+					t.Fatal("blank name accepted")
+				}
 				if !strings.Contains(e.mustOK("", "search", "read").stdout, "example.read") {
 					t.Fatal("missing result")
 				}
@@ -172,6 +202,48 @@ func TestRemote(t *testing.T) {
 			}
 			if requests.Load() == 0 || closed.Load() != requests.Load() {
 				t.Fatal("expected one DELETE per initialized session")
+			}
+		})
+	}
+}
+
+func TestDirectMetaCatalog(t *testing.T) {
+	for _, mode := range []string{"key", "bearer"} {
+		t.Run(mode, func(t *testing.T) {
+			e := newEnv(t)
+			// Mount the SDK fixture at a different path, authenticating before dispatch.
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if mode == "bearer" {
+					if r.Header.Get("Authorization") != "Bearer "+"fixture" || r.Header.Get("X-API-Key") != "" {
+						w.WriteHeader(401)
+						return
+					}
+					r.Header.Set("X-API-Key", e.srv.APIKey)
+				}
+				r.URL.Path = fakeserver.Path
+				e.srv.HTTP.Config.Handler.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			e.vars = append(e.vars, "MCLI_URL="+srv.URL+"/mcp")
+			if mode == "bearer" {
+				e.vars = append(e.vars, "MCLI_API_KEY=", "MCLI_BEARER_TOKEN=fixture")
+			}
+			if n := e.mustOK("", "tools").json["data"].(map[string]any)["count"]; n != float64(5) {
+				t.Fatal("incomplete catalog")
+			}
+			if r := e.mustOK("", "tools", "--category", "github", "--declarations"); !strings.Contains(r.stdout, "github__get_me") || !strings.Contains(r.stdout, "declaration") {
+				t.Fatal("missing child declarations")
+			}
+			got := e.mustOK("", "schema", "github.get_me", " github__get_me ", "").json["data"].(map[string]any)["tools"].([]any)
+			if len(got) != 1 || got[0].(map[string]any)["inputSchema"] == nil {
+				t.Fatal("missing or duplicate schema")
+			}
+			if r := e.run("", "schema", "VPS__run_script"); errCode(r) != "E_TOOL_NOT_FOUND" || !strings.Contains(r.stdout, "VPS__run-script") {
+				t.Fatal("missing suggestion")
+			}
+			e.mustOK("", "schema", "execute")
+			if e.srv.Created.Load() != 5 || e.srv.Deleted.Load() != 5 || e.srv.Executes.Load() != 4 {
+				t.Fatal("unexpected connection or script count")
 			}
 		})
 	}

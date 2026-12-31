@@ -56,7 +56,7 @@ func (a *app) callCommand() *cobra.Command {
 					return output.New(output.CodeUsage, "expected a JSON object")
 				}
 			}
-			return a.setResult(remote(cmd.Context(), cfg, "call", invocation{argv[0], args}, verifyTimeout))
+			return a.setResult(a.remote(cmd.Context(), cfg, "call", invocation{argv[0], args}, verifyTimeout))
 		}}
 	cmd.Flags().StringVar(&code, "code", "", "portal compatibility: non-secret Code Mode function; prefer JSON on stdin")
 	return cmd
@@ -79,7 +79,7 @@ func (a *app) importCommand() *cobra.Command {
 				return output.New(output.CodeConfig, "no authentication variables set")
 			}
 			cfg := &config.Resolved{URL: f.URL, APIKey: f.APIKey, Bearer: f.Bearer, ClientID: f.ClientID, ClientSecret: f.ClientSecret}
-			res := remote(cmd.Context(), cfg, "verify", portal, verifyTimeout)
+			res := a.remote(cmd.Context(), cfg, "verify", portal, verifyTimeout)
 			if !res.OK {
 				return a.setResult(res)
 			}
@@ -117,7 +117,7 @@ func (ts toolSet) lookup(name string) string {
 	return ""
 }
 
-func remote(parent context.Context, cfg *config.Resolved, op string, args any, timeout time.Duration) (result *output.Result) {
+func (a *app) remote(parent context.Context, cfg *config.Resolved, op string, args any, timeout time.Duration) (result *output.Result) {
 	defer func() { redactDiagnostics(cfg, result) }()
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
@@ -189,6 +189,11 @@ func remote(parent context.Context, cfg *config.Resolved, op string, args any, t
 		}
 	} else {
 		q = args.(query)
+		if meta && !portal && (op == "tools" || !ts.hasAll(q.Names)) {
+			return a.metaCatalog(op, q, func(exec ops.ExecuteArgs) *output.Result {
+				return ops.Execute(ctx, conn, exec)
+			})
+		}
 	}
 	if q.Declarations {
 		return output.Fail(output.New(output.CodeUsage, "use schema for MCP input schemas"))
@@ -229,7 +234,7 @@ func (ts toolSet) catalog(ctx context.Context, conn *mcpconn.Conn, op string, q 
 		if len(q.Names) > 0 && !slices.ContainsFunc(q.Names, func(n string) bool { return ts.lookup(n) == t.Name }) {
 			continue
 		}
-		if q.Category != "" && !strings.HasPrefix(t.Name, q.Category+"_") {
+		if q.Category != "" && !strings.HasPrefix(t.Name, q.Category+"_") && !strings.HasPrefix(t.Name, q.Category+"-") {
 			continue
 		}
 		text := strings.ToLower(t.Name + " " + t.Description)
@@ -259,9 +264,17 @@ const portalExecute = `/* @codemode unwrap-mcp-results */ async () => {
 const tools = new Proxy({
   call: (name, args = {}) => codemode[name.replace("__", "_")](args)
 }, {
-  get: (target, server) => server === "call" ? target.call : new Proxy({}, {
-    get: (_, method) => (args = {}) => codemode[server + "_" + method](args)
-  })
+  get(target, server) {
+    if (typeof server !== "string" || server === "then" || server === "toJSON") return undefined;
+    if (server in target) return Reflect.get(target, server);
+    return new Proxy({}, {
+      get(obj, method) {
+        if (typeof method !== "string" || method === "then" || method === "toJSON") return undefined;
+        if (method in obj) return Reflect.get(obj, method);
+        return (args = {}) => codemode[server + "_" + method](args);
+      }
+    });
+  }
 });
 `
 
@@ -270,7 +283,7 @@ const tools = new Proxy({
 const portalSearch = `
 const tools = (await codemode.tools()).filter(t => {
   if (q.names) return q.names.includes(t.name);
-  if (q.category && !t.name.startsWith(q.category + "_")) return false;
+  if (q.category && !t.name.startsWith(q.category + "_") && !t.name.startsWith(q.category + "-")) return false;
   const text = (t.name + " " + (t.description || "")).toLowerCase();
   return (q.words || []).every(word => text.includes(word));
 }).slice(0, q.limit || undefined);

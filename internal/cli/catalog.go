@@ -81,44 +81,85 @@ Names are logical names, "<server>__<tool>". Copy them exactly: many contain
 			if err != nil {
 				return a.setResult(output.Fail(err))
 			}
-			if !cfg.Legacy() {
-				return a.setResult(remote(cmd.Context(), cfg, "tools", query{Category: category, Declarations: declarations}, catalogTimeout))
-			}
-			res := a.runScript(cmd.Context(), cfg, catalog.ToolsScript,
-				map[string]any{"category": category, "declaration": declarations}, catalogTimeout, "mcli tools")
-			if !res.OK {
-				return a.setResult(res)
-			}
-			var got struct {
-				Items       []listedTool `json:"items"`
-				Categories  []string     `json:"categories"`
-				Declaration bool         `json:"declaration"`
-			}
-			if err := decode(res, &got); err != nil {
-				return a.setResult(output.Fail(err))
-			}
-			if category == "" {
-				return a.setResult(output.SuccessValue(groupByCategory(got.Items)))
-			}
-			if len(got.Items) == 0 {
-				return a.setResult(output.Fail(unknownCategory(category, got.Categories)))
-			}
-			if declarations && !got.Declaration {
-				fmt.Fprintln(a.stderr, "mcli: this MetaMCP server does not support tools.list({ declaration: true }); listing summaries only. Use `mcli schema <name>` for full schemas.")
-			}
-			for i := range got.Items {
-				got.Items[i].Category = ""
-			}
-			return a.setResult(output.SuccessValue(map[string]any{
-				"category": category,
-				"count":    len(got.Items),
-				"tools":    got.Items,
-			}))
+			return a.setResult(a.catalogQuery(cmd.Context(), cfg, "tools", query{Category: category, Declarations: declarations}))
 		},
 	}
 	cmd.Flags().StringVar(&category, "category", "", "list one server's tools with summaries")
 	cmd.Flags().BoolVar(&declarations, "declarations", false, "include TypeScript declarations (needs --category)")
 	return cmd
+}
+
+func (a *app) catalogQuery(ctx context.Context, cfg *config.Resolved, op string, q query) *output.Result {
+	if !cfg.Legacy() {
+		return a.remote(ctx, cfg, op, q, catalogTimeout)
+	}
+	return a.metaCatalog(op, q, func(args ops.ExecuteArgs) *output.Result {
+		return a.run(ctx, cfg, ops.OpExecute, args, args.TimeoutMS)
+	})
+}
+
+// Share the generated scripts and result format. Direct connections execute
+// on the session that discovered the facade, never via the legacy daemon.
+func (a *app) metaCatalog(op string, q query, run func(ops.ExecuteArgs) *output.Result) *output.Result {
+	body := catalog.ToolsScript
+	params := map[string]any{"category": q.Category, "declaration": q.Declarations}
+	var names []string
+	if op == "schema" {
+		body = catalog.SchemaScript
+		variants := make(map[string][]string)
+		for _, raw := range q.Names {
+			n := catalog.Normalize(raw)
+			if _, seen := variants[n]; n == "" || seen {
+				continue
+			}
+			names = append(names, n)
+			variants[n] = catalog.Variants(n)
+		}
+		if len(names) == 0 {
+			return output.Fail(output.New(output.CodeUsage, "no tool name given"))
+		}
+		params = map[string]any{"names": names, "variants": variants}
+	}
+	code, err := catalog.Script(body, params)
+	if err != nil {
+		return output.Fail(err)
+	}
+	res := run(ops.ExecuteArgs{Code: code, TimeoutMS: int(catalogTimeout / time.Millisecond), Note: "mcli " + op})
+	if !res.OK {
+		return res
+	}
+	if op == "schema" {
+		return schemaResult(res, names)
+	}
+	return a.toolsResult(res, q.Category, q.Declarations)
+}
+
+func (a *app) toolsResult(res *output.Result, category string, declarations bool) *output.Result {
+	var got struct {
+		Items       []listedTool `json:"items"`
+		Categories  []string     `json:"categories"`
+		Declaration bool         `json:"declaration"`
+	}
+	if err := decode(res, &got); err != nil {
+		return output.Fail(err)
+	}
+	if category == "" {
+		return output.SuccessValue(groupByCategory(got.Items))
+	}
+	if len(got.Items) == 0 {
+		return output.Fail(unknownCategory(category, got.Categories))
+	}
+	if declarations && !got.Declaration {
+		fmt.Fprintln(a.stderr, "mcli: this MetaMCP server does not support tools.list({ declaration: true }); listing summaries only. Use `mcli schema <name>` for full schemas.")
+	}
+	for i := range got.Items {
+		got.Items[i].Category = ""
+	}
+	return output.SuccessValue(map[string]any{
+		"category": category,
+		"count":    len(got.Items),
+		"tools":    got.Items,
+	})
 }
 
 type categoryGroup struct {
@@ -187,14 +228,12 @@ exist, the error lists spellings that do (for example "_" swapped for "-").`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var names []string
-			variants := map[string][]string{}
 			for _, arg := range args {
-				n := catalog.Normalize(arg)
+				n := strings.TrimSpace(arg)
 				if n == "" || slices.Contains(names, n) {
 					continue
 				}
 				names = append(names, n)
-				variants[n] = catalog.Variants(n)
 			}
 			if len(names) == 0 {
 				return output.New(output.CodeUsage, "no tool name given; pass server__tool (for example VPS__exec)")
@@ -203,47 +242,43 @@ exist, the error lists spellings that do (for example "_" swapped for "-").`,
 			if err != nil {
 				return a.setResult(output.Fail(err))
 			}
-			if !cfg.Legacy() {
-				return a.setResult(remote(cmd.Context(), cfg, "schema", query{Names: args}, catalogTimeout))
-			}
-			res := a.runScript(cmd.Context(), cfg, catalog.SchemaScript,
-				map[string]any{"names": names, "variants": variants}, catalogTimeout, "mcli schema")
-			if !res.OK {
-				return a.setResult(res)
-			}
-			var got struct {
-				Items    []json.RawMessage `json:"items"`
-				Existing []string          `json:"existing"`
-			}
-			if err := decode(res, &got); err != nil {
-				return a.setResult(output.Fail(err))
-			}
-			found := map[string]bool{}
-			for _, raw := range got.Items {
-				var t struct {
-					Name string `json:"name"`
-				}
-				_ = json.Unmarshal(raw, &t)
-				found[t.Name] = true
-			}
-			var missing []string
-			for _, n := range names {
-				if !found[n] {
-					missing = append(missing, n)
-				}
-			}
-			out := output.SuccessValue(map[string]any{"tools": got.Items})
-			if len(missing) == 0 {
-				return a.setResult(out)
-			}
-			e := output.Newf(output.CodeToolNotFound, "unknown tool: %s", strings.Join(missing, ", "))
-			e.Suggestions = got.Existing
-			e.Hint = didYouMean(got.Existing, "Run `mcli tools` or `mcli search <words>` to find exact names.")
-			out.OK, out.Error = false, e
-			return a.setResult(out)
+			return a.setResult(a.catalogQuery(cmd.Context(), cfg, "schema", query{Names: names}))
 		},
 	}
 	return cmd
+}
+
+func schemaResult(res *output.Result, names []string) *output.Result {
+	var got struct {
+		Items    []json.RawMessage `json:"items"`
+		Existing []string          `json:"existing"`
+	}
+	if err := decode(res, &got); err != nil {
+		return output.Fail(err)
+	}
+	found := map[string]bool{}
+	for _, raw := range got.Items {
+		var t struct {
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal(raw, &t)
+		found[t.Name] = true
+	}
+	var missing []string
+	for _, n := range names {
+		if !found[n] {
+			missing = append(missing, n)
+		}
+	}
+	out := output.SuccessValue(map[string]any{"tools": got.Items})
+	if len(missing) == 0 {
+		return out
+	}
+	e := output.Newf(output.CodeToolNotFound, "unknown tool: %s", strings.Join(missing, ", "))
+	e.Suggestions = got.Existing
+	e.Hint = didYouMean(got.Existing, "Run `mcli tools` or `mcli search <words>` to find exact names.")
+	out.OK, out.Error = false, e
+	return out
 }
 
 // didYouMean prefixes fallback with a suggestion and how to call it.
