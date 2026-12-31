@@ -6,7 +6,9 @@
 | --- | --- | --- |
 | 普通 MCP | 无鉴权，或 `MCLI_BEARER_TOKEN`（Authorization: Bearer），或 `MCLI_API_KEY`（X-API-Key） | `tools` / `schema` / `search` 遍历 tools/list；`call NAME [文件或 -]` 发送 JSON 对象（默认 {}）。没有 Code Mode 时拒绝 execute。 |
 | CF Portal | `MCLI_CF_CLIENT_ID` + `MCLI_CF_CLIENT_SECRET`，分别发送 CF-Access-Client-Id 和 CF-Access-Client-Secret；可叠加 Bearer | 按公布名称调用 `portal_codemode_search` 和 `portal_codemode_execute`，也认连字符拼写。`tools` 列门面；`tools --category github`、`search` 查询子工具；`schema` 可分别查门面或子工具。 |
-| 旧 MetaMCP | `MCLI_API_KEY` | `/metamcp/` 路径保留 daemon、搜索排名、声明、探针和脚本语义。其他路径发现 search_tools + execute 时也支持直连。 |
+| 旧 MetaMCP | `MCLI_API_KEY` | `/metamcp/` 路径保留 daemon、搜索排名、声明、探针和脚本语义。其他路径或 Bearer 直连发现 search_tools + execute 时，支持 search、execute、tools（含分类和声明）与 schema，不使用 daemon。 |
+
+`mcli call NAME [文件或 -] --timeout 2m` 可设置发现及调用的客户端总时限（默认 60 秒）。JSON 参数文件和标准输入上限为 256 KiB；超限返回 `E_USAGE`。超时不代表服务端未执行，请先检查结果再重试写操作。
 
 `mcli config import` 从环境验证并原子写入 0600 文件；加 `--portal` 强制校验两个 Code Mode 工具。环境中有任何凭证（包括旧 `MCLI_API_KEY`）时必须同时设置 `MCLI_URL`，不能仅靠 `--url` 或文件补地址。环境整组覆盖文件，不拼接。使用已保存的配置时请清除环境凭证；切换匿名目标请另选 `MCLI_CONFIG`。目标与凭证所属的完整 URL（含端口、路径）不一致会在联网前返回 `E_CONFIG`。不跟随 HTTP 重定向。CF 和 Bearer 要求 HTTPS（本地回环测试除外）。
 

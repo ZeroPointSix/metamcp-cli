@@ -167,7 +167,7 @@ func TestRemote(t *testing.T) {
 				if !strings.Contains(e.mustOK("", "search", "read").stdout, "example.read") {
 					t.Fatal("missing result")
 				}
-				if !strings.Contains(e.mustOK(`{"arg":"hello"}`, "call", "example.read", "-").stdout, "42") {
+				if !strings.Contains(e.mustOK(`{"arg":"hello"}`, "call", "example.read", "-", "--timeout", "10s").stdout, "42") {
 					t.Fatal("missing tool result")
 				}
 				if errCode(e.run("return 42;", "execute", "-")) != "E_FACADE" || calls.Load() != 1 {
@@ -204,6 +204,22 @@ func TestRemote(t *testing.T) {
 				t.Fatal("expected one DELETE per initialized session")
 			}
 		})
+	}
+}
+
+func TestCallInputAndDeadline(t *testing.T) {
+	e := newEnv(t)
+	if r := e.run("", "call", "execute", "--timeout", "0"); errCode(r) != "E_USAGE" {
+		t.Fatal("zero timeout accepted")
+	}
+	if r := e.run(strings.Repeat(" ", 256*1024+1), "call", "execute", "-"); errCode(r) != "E_USAGE" || !strings.Contains(r.stdout, "JSON arguments") || strings.Contains(r.stdout, "E_SCRIPT") {
+		t.Fatal("incorrect JSON size error")
+	}
+	if e.srv.Created.Load() != 0 {
+		t.Fatal("invalid arguments must not open sessions")
+	}
+	if r := e.run("", "call", "execute", "--timeout", "1ns"); errCode(r) != "E_TIMEOUT" {
+		t.Fatalf("expected client deadline, got %s", errCode(r))
 	}
 }
 

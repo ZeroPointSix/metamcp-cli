@@ -32,11 +32,15 @@ type invocation struct {
 
 func (a *app) callCommand() *cobra.Command {
 	var code string
+	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "call <tool> [args.json|-]",
 		Short: "Call one advertised MCP tool with a JSON object (default {})",
 		Args:  cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, argv []string) error {
+			if timeout <= 0 {
+				return output.New(output.CodeUsage, "--timeout must be positive")
+			}
 			cfg, err := a.resolve()
 			if err != nil {
 				return a.setResult(output.Fail(err))
@@ -48,7 +52,7 @@ func (a *app) callCommand() *cobra.Command {
 				}
 				args["code"], _ = json.Marshal(code)
 			} else if len(argv) == 2 {
-				data, _, err := script.Read(argv[1], a.stdin)
+				data, err := script.ReadJSON(argv[1], a.stdin)
 				if err != nil {
 					return a.setResult(output.Fail(err))
 				}
@@ -56,8 +60,9 @@ func (a *app) callCommand() *cobra.Command {
 					return output.New(output.CodeUsage, "expected a JSON object")
 				}
 			}
-			return a.setResult(a.remote(cmd.Context(), cfg, "call", invocation{argv[0], args}, verifyTimeout))
+			return a.setResult(a.remote(cmd.Context(), cfg, "call", invocation{argv[0], args}, timeout))
 		}}
+	cmd.Flags().DurationVar(&timeout, "timeout", verifyTimeout, "client deadline for discovery and tool call")
 	cmd.Flags().StringVar(&code, "code", "", "portal compatibility: non-secret Code Mode function; prefer JSON on stdin")
 	return cmd
 }
