@@ -34,6 +34,10 @@ func classify(ctx context.Context, err error, rec *statusRecorder, connecting bo
 		status = int(rec.status.Load())
 	}
 	switch {
+	case status >= 300 && status < 400:
+		e := output.Newf(output.CodeAuth, "HTTP %d redirect not followed", status)
+		e.Hint = "Check the endpoint URL and Access credentials."
+		return e
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return output.Newf(output.CodeAuth, "endpoint rejected the credentials (HTTP %d)", status)
 	case status == http.StatusTooManyRequests:

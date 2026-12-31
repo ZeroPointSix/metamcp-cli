@@ -286,7 +286,7 @@ func missingTool(res *output.Result) string {
 // servers wrap the same child error in E_RUNTIME. It costs one extra catalog
 // read, only on this failure path.
 func (a *app) suggestToolNames(ctx context.Context, cfg *config.Resolved, res *output.Result) {
-	if res.OK || res.Error == nil {
+	if !cfg.Legacy() || res.OK || res.Error == nil {
 		return
 	}
 	name := catalog.Normalize(missingTool(res))

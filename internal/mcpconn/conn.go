@@ -335,7 +335,7 @@ func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	r.Header.Set("User-Agent", t.userAgent)
 	resp, err := t.base.RoundTrip(r)
-	if err == nil && resp.StatusCode >= 400 && r.Method == http.MethodPost {
+	if err == nil && resp.StatusCode >= 300 && r.Method == http.MethodPost {
 		if rec := recorderFrom(req.Context()); rec != nil {
 			rec.status.Store(int32(resp.StatusCode))
 		}

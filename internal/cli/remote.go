@@ -118,17 +118,7 @@ func (ts toolSet) lookup(name string) string {
 }
 
 func remote(parent context.Context, cfg *config.Resolved, op string, args any, timeout time.Duration) (result *output.Result) {
-	// Proxies and servers sometimes echo rejected headers in an RPC error.
-	defer func() {
-		if result == nil || result.Error == nil {
-			return
-		}
-		for _, s := range []string{cfg.APIKey, cfg.Bearer, cfg.ClientID, cfg.ClientSecret} {
-			if s != "" {
-				result.Error.Message = strings.ReplaceAll(result.Error.Message, s, "[redacted]")
-			}
-		}
-	}()
+	defer func() { redactDiagnostics(cfg, result) }()
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	conn := mcpconn.New(mcpconn.Options{

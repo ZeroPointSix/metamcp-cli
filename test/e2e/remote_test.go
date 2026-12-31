@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -80,6 +81,11 @@ func TestRemote(t *testing.T) {
 					calls.Add(1)
 					a := req.Params.Arguments
 					code := a["code"]
+					if strings.Contains(code, "failFixture") || a["arg"] == "failFixture" {
+						msg := strings.Join([]string{"ReferenceError: Unknown tool: github__get_me", h.Get("Authorization"), h.Get("CF-Access-Client-Id"), h.Get("CF-Access-Client-Secret")}, " ")
+						result = map[string]any{"isError": true, "content": []any{map[string]string{"type": "text", "text": msg}}}
+						break
+					}
 					switch req.Params.Name {
 					case advertised("portal_codemode_search"):
 						if len(a) != 1 || !strings.Contains(code, "codemode.tools()") || !strings.Contains(code, `a\"b`) {
@@ -141,6 +147,21 @@ func TestRemote(t *testing.T) {
 					t.Fatal("invalid arguments accepted")
 				}
 			}
+			before := calls.Load()
+			var failure result
+			if portal {
+				failure = e.run("return failFixture();", "execute", "-")
+			} else {
+				failure = e.run(`{"arg":"failFixture"}`, "call", "example.read", "-")
+			}
+			if errCode(failure) != "E_FACADE" || !strings.Contains(failure.stdout, "ReferenceError") || calls.Load() != before+1 {
+				t.Fatal("lost error detail or performed an extra call")
+			}
+			for _, s := range []string{"test-bearer", "test-id", "test-secret"} {
+				if strings.Contains(failure.stdout+failure.stderr, s) {
+					t.Error("credential echoed in error")
+				}
+			}
 			for _, args := range [][]string{{"tools"}, {"doctor"}, {"config", "show"}} {
 				r := e.mustOK("", args...)
 				for _, v := range []string{"test-id", "test-secret", "test-bearer"} {
@@ -193,14 +214,22 @@ func TestRejectRedirectAndPartialAuth(t *testing.T) {
 	var hit atomic.Bool
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hit.Store(true) }))
 	defer other.Close()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, 307) }))
+	var status atomic.Int32
+	status.Store(302)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/location-marker", int(status.Load()))
+	}))
 	defer srv.Close()
 	e := newEnv(t, "MCLI_API_KEY=", "MCLI_URL="+srv.URL, "MCLI_CF_CLIENT_ID=test-id")
 	if errCode(e.run("", "tools")) != "E_CONFIG" {
 		t.Fatal("partial header pair accepted")
 	}
-	e.vars = append(e.vars, "MCLI_CF_CLIENT_SECRET=test-secret")
-	if e.run("", "tools").exit == 0 || hit.Load() {
-		t.Fatal("redirect followed")
+	e.vars = append(e.vars, "MCLI_CF_CLIENT_SECRET=test-secret", "MCLI_BEARER_TOKEN=test-bearer")
+	for _, code := range []int{302, 307} {
+		status.Store(int32(code))
+		r := e.run("", "tools")
+		if errCode(r) != "E_AUTH" || r.exit != 3 || !strings.Contains(r.stdout, strconv.Itoa(code)+" redirect not followed") || strings.Contains(r.stdout+r.stderr, "location-marker") || hit.Load() {
+			t.Errorf("redirect %d: got %s exit %d, followed=%v", code, errCode(r), r.exit, hit.Load())
+		}
 	}
 }
