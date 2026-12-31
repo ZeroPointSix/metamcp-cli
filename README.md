@@ -8,7 +8,7 @@
 | CF Portal | `MCLI_CF_CLIENT_ID` + `MCLI_CF_CLIENT_SECRET`，分别发送 CF-Access-Client-Id 和 CF-Access-Client-Secret；可叠加 Bearer | 按公布名称调用 `portal_codemode_search` 和 `portal_codemode_execute`，也认连字符拼写。`tools` 列门面；`tools --category github`、`search` 查询子工具；`schema` 可分别查门面或子工具。 |
 | 旧 MetaMCP | `MCLI_API_KEY` | `/metamcp/` 路径保留 daemon、搜索排名、声明、探针和脚本语义。其他路径发现 search_tools + execute 时也支持直连。 |
 
-`mcli config import` 从环境验证并原子写入 0600 文件；加 `--portal` 强制校验两个 Code Mode 工具。`MCLI_CONFIG` 指定独立文件。切换时一起更改地址和认证变量，清除旧方案变量。环境凭证整体覆盖，不与文件拼接；不同 URL 不复用文件凭证，不跟随 HTTP 重定向。CF 和 Bearer 要求 HTTPS（本地回环测试除外）。
+`mcli config import` 从环境验证并原子写入 0600 文件；加 `--portal` 强制校验两个 Code Mode 工具。环境中有任何凭证（包括旧 `MCLI_API_KEY`）时必须同时设置 `MCLI_URL`，不能仅靠 `--url` 或文件补地址。环境整组覆盖文件，不拼接。使用已保存的配置时请清除环境凭证；切换匿名目标请另选 `MCLI_CONFIG`。目标与凭证所属的完整 URL（含端口、路径）不一致会在联网前返回 `E_CONFIG`。不跟随 HTTP 重定向。CF 和 Bearer 要求 HTTPS（本地回环测试除外）。
 
 ```bash
 # 门户示例，认证从环境或已导入的配置读取

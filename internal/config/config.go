@@ -131,12 +131,13 @@ func Resolve(flagURL string) (*Resolved, error) {
 	if err != nil {
 		return nil, err
 	}
+	e := FromEnv()
 	r := &Resolved{}
 	switch {
 	case flagURL != "":
 		r.URL, r.URLSource = flagURL, "flag"
-	case os.Getenv(EnvURL) != "":
-		r.URL, r.URLSource = os.Getenv(EnvURL), "env"
+	case e.URL != "":
+		r.URL, r.URLSource = e.URL, "env"
 	case f.URL != "":
 		r.URL, r.URLSource = f.URL, "file"
 	}
@@ -145,17 +146,17 @@ func Resolve(flagURL string) (*Resolved, error) {
 			return nil, err
 		}
 	}
-	// Never combine a partial environment override with stored credentials.
-	e := FromEnv()
-	// A legacy key exported by an old shell profile must not go to a
-	// portal selected only by its file. Require a URL to switch schemes.
-	if e.URL == "" && f.URL == r.URL && (f.ClientID != "" || f.Bearer != "") && e.APIKey != "" && e.ClientID == "" && e.ClientSecret == "" && e.Bearer == "" {
-		e.APIKey = ""
-	}
-	if e.HasAuth() && (flagURL == "" || flagURL == e.URL || (e.URL == "" && (f.URL == "" || f.URL == flagURL))) {
+	// Bind whole profiles, including the path: one origin can host multiple tenants.
+	if e.HasAuth() {
+		if e.URL == "" || e.URL != r.URL {
+			return nil, output.New(output.CodeConfig, "environment credentials require MCLI_URL matching the requested endpoint")
+		}
 		f = e
 		r.KeySource = "env"
-	} else if f.HasAuth() && r.URL == f.URL {
+	} else if f.HasAuth() {
+		if f.URL == "" || f.URL != r.URL {
+			return nil, output.New(output.CodeConfig, "stored credentials require the saved endpoint; select a separate MCLI_CONFIG or supply a complete environment profile")
+		}
 		r.KeySource = "file"
 	} else {
 		return r, nil
@@ -164,7 +165,7 @@ func Resolve(flagURL string) (*Resolved, error) {
 	if err := f.ValidateAuth(); err != nil {
 		return nil, err
 	}
-	return r, validateTransport(r.URL, r.Bearer != "" || r.ClientID != "")
+	return r, nil
 }
 
 func FromEnv() *File {
@@ -198,7 +199,7 @@ func validateTransport(endpoint string, protected bool) error {
 		return nil
 	}
 	u, err := url.Parse(endpoint)
-	if err != nil || (u.Scheme != "https" && u.Hostname() != "localhost" && !net.ParseIP(u.Hostname()).IsLoopback()) {
+	if err != nil || (u.Scheme != "https" && !strings.EqualFold(u.Hostname(), "localhost") && !net.ParseIP(u.Hostname()).IsLoopback()) {
 		return output.New(output.CodeConfig, "Bearer and CF Access require HTTPS except on loopback")
 	}
 	return nil

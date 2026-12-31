@@ -115,6 +115,11 @@ func TestRemote(t *testing.T) {
 				e.vars = append(e.vars, "MCLI_CF_CLIENT_ID=test-id", "MCLI_CF_CLIENT_SECRET=test-secret")
 				e.mustOK("", "config", "import", "--portal")
 				e.vars = append(e.vars, "MCLI_CF_CLIENT_ID=", "MCLI_CF_CLIENT_SECRET=", "MCLI_BEARER_TOKEN=", "MCLI_URL=", "MCLI_API_KEY=stale")
+				before := requests.Load()
+				if errCode(e.run("", "tools")) != "E_CONFIG" || requests.Load() != before {
+					t.Fatal("ambient API key must not be mixed with saved portal configuration")
+				}
+				e.vars = append(e.vars, "MCLI_API_KEY=")
 				e.mustOK("", "search", `a"b`)
 				e.mustOK("return await codemode.example_read({});", "execute", "-")
 				e.mustOK("", "call", "portal-list-servers")
@@ -148,6 +153,39 @@ func TestRemote(t *testing.T) {
 				t.Fatal("expected one DELETE per initialized session")
 			}
 		})
+	}
+}
+
+func TestUnboundCredentialsNeverReachSavedEndpoint(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	for _, tc := range []struct {
+		name string
+		vars []string
+	}{
+		{"bearer", []string{"MCLI_BEARER_TOKEN=fixture-bearer"}},
+		{"access", []string{"MCLI_CF_CLIENT_ID=fixture-id", "MCLI_CF_CLIENT_SECRET=fixture-secret"}},
+		{"partial", []string{"MCLI_CF_CLIENT_SECRET=fixture-secret"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, "MCLI_URL=", "MCLI_API_KEY=")
+			url := srv.URL + "/metamcp/default/mcp"
+			e.mustOK("fixture-key\n", "config", "set", "--url", url, "--api-key-stdin", "--no-verify")
+			e.vars = append(e.vars, tc.vars...)
+			for _, args := range [][]string{{"tools"}, {"tools", "--url", url}} {
+				r := e.run("", args...)
+				if errCode(r) != "E_CONFIG" || !strings.Contains(r.stdout, "MCLI_URL") || strings.Contains(r.stdout+r.stderr, "fixture-") {
+					t.Errorf("expected a safe configuration failure; got %s", errCode(r))
+				}
+			}
+		})
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("unbound credentials caused %d HTTP requests", n)
 	}
 }
 
