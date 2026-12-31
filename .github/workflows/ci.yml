@@ -74,7 +74,9 @@ jobs:
           MCLI_DOWNLOAD_BASE=http://127.0.0.1:18765 MCLI_INSTALL_DIR="$RUNNER_TEMP/bin" sh install.sh
           "$RUNNER_TEMP/bin/mcli" --version | grep -q v0.0.0-ci
           # A tampered checksum must abort the install.
-          sed -i.bak '1s/^./0/' "$rel/checksums.txt"
+          # Always change the first digit, including hashes starting with zero.
+          sed -i.bak -e '1s/^0/1/' -e 't' -e '1s/^./0/' "$rel/checksums.txt"
+          ! cmp -s "$rel/checksums.txt.bak" "$rel/checksums.txt" || exit 1
           if MCLI_DOWNLOAD_BASE=http://127.0.0.1:18765 MCLI_INSTALL_DIR="$RUNNER_TEMP/bad" sh install.sh; then
             echo "install succeeded despite a bad checksum"; exit 1
           fi
