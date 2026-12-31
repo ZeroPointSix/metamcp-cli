@@ -51,6 +51,16 @@ type Prepared struct {
 
 // Read loads a script from path, or from stdin when path is "-".
 func Read(path string, stdin io.Reader) ([]byte, string, error) {
+	return readInput(path, stdin, "script", output.CodeScriptTooLarge)
+}
+
+// ReadJSON uses the same bounded reader, but argument errors are usage errors.
+func ReadJSON(path string, stdin io.Reader) ([]byte, error) {
+	data, _, err := readInput(path, stdin, "JSON arguments", output.CodeUsage)
+	return data, err
+}
+
+func readInput(path string, stdin io.Reader, kind, limitCode string) ([]byte, string, error) {
 	var (
 		data []byte
 		err  error
@@ -68,10 +78,10 @@ func Read(path string, stdin io.Reader) ([]byte, string, error) {
 		}
 	}
 	if err != nil {
-		return nil, name, output.Newf(output.CodeUsage, "read script: %v", err)
+		return nil, name, output.Newf(output.CodeUsage, "read %s: %v", kind, err)
 	}
 	if len(data) > MaxSourceBytes {
-		return nil, name, output.Newf(output.CodeScriptTooLarge, "script exceeds the %d KiB source limit", MaxSourceBytes>>10)
+		return nil, name, output.Newf(limitCode, "%s: input exceeds the %d KiB limit", kind, MaxSourceBytes>>10)
 	}
 	return data, name, nil
 }

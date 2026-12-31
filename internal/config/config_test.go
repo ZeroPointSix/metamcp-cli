@@ -16,6 +16,9 @@ func setup(t *testing.T) string {
 	t.Setenv(EnvConfig, path)
 	t.Setenv(EnvURL, "")
 	t.Setenv(EnvAPIKey, "")
+	t.Setenv(EnvID, "")
+	t.Setenv(EnvSecret, "")
+	t.Setenv(EnvBearer, "")
 	return path
 }
 
@@ -56,9 +59,85 @@ func TestResolvePrecedence(t *testing.T) {
 	if r.URLSource != "env" || r.APIKey != "env-key" || r.KeySource != "env" {
 		t.Fatalf("env: %+v", r)
 	}
-	r, _ = Resolve("https://flag/metamcp/e/mcp")
-	if r.URL != "https://flag/metamcp/e/mcp" || r.URLSource != "flag" {
+	r, err := Resolve("https://env/metamcp/e/mcp")
+	if err != nil || r.URL != "https://env/metamcp/e/mcp" || r.URLSource != "flag" || r.KeySource != "env" {
 		t.Fatalf("flag: %+v", r)
+	}
+}
+
+func TestCredentialsBoundToURL(t *testing.T) {
+	setup(t)
+	path, err := Save(&File{URL: "https://first/mcp", ClientID: "id", ClientSecret: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvURL, "https://second/mcp")
+	r, err := Resolve("")
+	if err == nil || r != nil {
+		t.Fatal("credential reused")
+	}
+	t.Setenv(EnvBearer, "bearer")
+	r, err = Resolve("https://third/mcp")
+	if err == nil || r != nil {
+		t.Fatal("environment credentials followed flag URL")
+	}
+	t.Setenv(EnvID, "id")
+	if _, err := Resolve(""); err == nil {
+		t.Fatal("incomplete pair accepted")
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(path, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(); err == nil {
+			t.Fatal("world-readable profile accepted")
+		}
+	}
+}
+
+func TestEnvironmentAuthNeedsExplicitTarget(t *testing.T) {
+	for _, profile := range []*File{
+		{URL: "https://old/mcp"},
+		{URL: "https://old/mcp", Bearer: "stored"},
+		{URL: "https://old/mcp", ClientID: "stored", ClientSecret: "secret"},
+		{URL: "https://old/metamcp/default/mcp", APIKey: "stored"},
+	} {
+		setup(t)
+		if _, err := Save(profile); err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{EnvAPIKey, EnvBearer, EnvID, EnvSecret} {
+			t.Setenv(key, "ambient")
+			var e *output.Error
+			if r, err := Resolve(""); r != nil || !errors.As(err, &e) || e.Code != output.CodeConfig {
+				t.Errorf("unbound %s accepted", key)
+			}
+			t.Setenv(key, "")
+		}
+		t.Setenv(EnvURL, "https://new/mcp")
+		t.Setenv(EnvBearer, "replacement")
+		r, err := Resolve("")
+		if err != nil || r.Bearer != "replacement" || r.APIKey != "" || r.ClientID != "" || r.ClientSecret != "" || r.URL != "https://new/mcp" {
+			t.Fatal("explicit environment profile must replace the complete stored profile")
+		}
+		for _, url := range []string{"http://new/mcp", "https://new:8443/mcp", "https://other/mcp", "https://new/other"} {
+			if r, err := Resolve(url); err == nil || r != nil {
+				t.Error("mismatched override accepted")
+			}
+		}
+	}
+}
+
+func TestTransportPolicy(t *testing.T) {
+	for _, target := range []string{"http://LOCALHOST:8181/mcp", "http://127.0.0.1/mcp", "http://[::1]/mcp", "https://remote/mcp"} {
+		if err := validateTransport(target, true); err != nil {
+			t.Error(target, err)
+		}
+	}
+	for _, target := range []string{"http://remote/mcp", "http://localhost.example/mcp"} {
+		if err := validateTransport(target, true); err == nil {
+			t.Error("insecure target accepted")
+		}
 	}
 }
 

@@ -34,8 +34,9 @@ const (
 
 // Options configures a Conn.
 type Options struct {
-	URL    string
-	APIKey string
+	URL                            string
+	APIKey                         string
+	Bearer, ClientID, ClientSecret string
 	// HTTPClient overrides the base client (tests). Its Transport is wrapped.
 	HTTPClient *http.Client
 }
@@ -90,7 +91,9 @@ func New(opts Options) *Conn {
 		rt = http.DefaultTransport
 	}
 	hc := *base
-	hc.Transport = &authTransport{base: rt, apiKey: opts.APIKey, userAgent: version.UserAgent()}
+	// A redirect would otherwise replay the custom Access headers on a new origin.
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	hc.Transport = &authTransport{base: rt, apiKey: opts.APIKey, bearer: opts.Bearer, id: opts.ClientID, secret: opts.ClientSecret, userAgent: version.UserAgent()}
 	return &Conn{
 		url:  opts.URL,
 		http: &hc,
@@ -214,24 +217,37 @@ func (c *Conn) CallTool(ctx context.Context, name string, args any) (*mcp.CallTo
 
 // ListToolNames returns the tool names the endpoint advertises.
 func (c *Conn) ListToolNames(ctx context.Context) ([]string, error) {
+	tools, err := c.ListTools(ctx)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(tools))
+	for _, t := range tools {
+		names = append(names, t.Name)
+	}
+	return names, nil
+}
+
+// ListTools follows every page using the same initialized session.
+func (c *Conn) ListTools(ctx context.Context) ([]*mcp.Tool, error) {
 	for attempt := 0; ; attempt++ {
 		s, err := c.acquire(ctx)
 		if err != nil {
 			return nil, err
 		}
 		rec := &statusRecorder{}
-		var names []string
+		var tools []*mcp.Tool
 		var listErr error
 		for tool, err := range s.sess.Tools(withRecorder(ctx, rec), nil) {
 			if err != nil {
 				listErr = err
 				break
 			}
-			names = append(names, tool.Name)
+			tools = append(tools, tool)
 		}
 		c.release(s)
 		if listErr == nil {
-			return names, nil
+			return tools, nil
 		}
 		if retryable(ctx, s, rec, listErr) {
 			c.retire(s)
@@ -299,17 +315,27 @@ func (c *Conn) Close() error {
 // X-API-Key is used rather than Authorization: Bearer because MetaMCP checks a
 // bearer token as OAuth first when an endpoint enables both API key and OAuth.
 type authTransport struct {
-	base      http.RoundTripper
-	apiKey    string
-	userAgent string
+	base               http.RoundTripper
+	apiKey             string
+	bearer, id, secret string
+	userAgent          string
 }
 
 func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	r := req.Clone(req.Context())
-	r.Header.Set("X-API-Key", t.apiKey)
+	if t.apiKey != "" {
+		r.Header.Set("X-API-Key", t.apiKey)
+	}
+	if t.bearer != "" {
+		r.Header.Set("Authorization", "Bearer "+t.bearer)
+	}
+	if t.id != "" && t.secret != "" {
+		r.Header.Set("CF-Access-Client-Id", t.id)
+		r.Header.Set("CF-Access-Client-Secret", t.secret)
+	}
 	r.Header.Set("User-Agent", t.userAgent)
 	resp, err := t.base.RoundTrip(r)
-	if err == nil && resp.StatusCode >= 400 && r.Method == http.MethodPost {
+	if err == nil && resp.StatusCode >= 300 && r.Method == http.MethodPost {
 		if rec := recorderFrom(req.Context()); rec != nil {
 			rec.status.Store(int32(resp.StatusCode))
 		}

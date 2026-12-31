@@ -31,7 +31,7 @@ const verifyTimeout = 60 * time.Second
 func (a *app) configCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "config",
-		Short: "Show or change the endpoint URL and API key",
+		Short: "Show, set or import endpoint credentials",
 	}
 	var (
 		setURL   string
@@ -63,18 +63,20 @@ show search_tools and execute). Use --no-verify to skip that check.`,
 				if err := config.ValidateURL(setURL); err != nil {
 					return a.setResult(output.Fail(err))
 				}
-				f.URL = setURL
+				if f.URL != setURL {
+					f = &config.File{URL: setURL}
+				}
 			}
 			if keyStdin {
 				key, err := a.readKey()
 				if err != nil {
 					return a.setResult(output.Fail(err))
 				}
-				f.APIKey = key
+				f = &config.File{URL: f.URL, APIKey: key}
 			}
 
 			key := f.APIKey
-			if key == "" {
+			if !f.HasAuth() && f.URL == os.Getenv(config.EnvURL) {
 				key = os.Getenv(config.EnvAPIKey)
 			}
 			data := map[string]any{"url": f.URL, "api_key": config.MaskKey(f.APIKey), "verified": false}
@@ -118,10 +120,11 @@ show search_tools and execute). Use --no-verify to skip that check.`,
 				"url_source":     cfg.URLSource,
 				"api_key":        config.MaskKey(cfg.APIKey),
 				"api_key_source": cfg.KeySource,
+				"cf_access":      cfg.ClientID != "", "bearer": cfg.Bearer != "",
 			}))
 		},
 	}
-	cmd.AddCommand(set, show)
+	cmd.AddCommand(set, show, a.importCommand())
 	return cmd
 }
 
@@ -232,9 +235,11 @@ func (a *app) executeCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "execute <file.ts|file.js|->",
 		Short: "Run a TypeScript/JavaScript tool script on the server",
-		Long: `Run a script in MetaMCP's Code Mode sandbox. "-" reads the script from stdin.
+		Long: `Run a script in a Code Mode sandbox. "-" reads the script from stdin.
+On a CF portal, use return await codemode.github_get_me({}); the CLI wraps
+the script as an async function. No script is evaluated on the local host.
 
-The script is a function body: top-level await, "return" the result. Tools are
+On MetaMCP, the script is a function body: top-level await, "return" the result. Tools are
 reached only through the global "tools" object:
   await tools.<server>.<tool>(args)        // signature from "mcli search"
   await tools.VPS["run-script"](args)      // names with "-" need brackets

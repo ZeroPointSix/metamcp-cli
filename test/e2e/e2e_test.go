@@ -61,6 +61,7 @@ func newEnv(t *testing.T, extra ...string) *env {
 		"MCLI_RUNTIME_DIR=" + rt,
 		"MCLI_URL=" + srv.URL(),
 		"MCLI_API_KEY=sk_test_key_9876",
+		"MCLI_BEARER_TOKEN=", "MCLI_CF_CLIENT_ID=", "MCLI_CF_CLIENT_SECRET=",
 		"MCLI_NO_DAEMON=",
 	}, extra...)}
 	t.Cleanup(func() {

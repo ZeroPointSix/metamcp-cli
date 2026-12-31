@@ -20,11 +20,18 @@ import (
 	"github.com/ZeroPointSix/metamcp-cli/internal/version"
 )
 
-const rootLong = `mcli gives agents and scripts access to a MetaMCP endpoint from the shell.
+const rootLong = `mcli connects to a Streamable HTTP MCP endpoint from the shell.
 
-Two commands do the work:
-  search    find upstream tools (returns tool cards with TypeScript signatures)
-  execute   run a TypeScript/JavaScript script that calls those tools on the server
+  call      invoke an advertised tool with JSON from a file or stdin
+  search    look up tools by keyword or through the gateway
+  execute   run a TypeScript/JavaScript function body on a Code Mode server
+
+Set MCLI_URL and, when required, MCLI_BEARER_TOKEN or the pair
+MCLI_CF_CLIENT_ID and MCLI_CF_CLIENT_SECRET. Use mcli config import to
+verify and save the environment. Portal scripts use codemode.<tool>(args).
+Run mcli tools for the HTTP surface and mcli search for portal child tools.
+
+MetaMCP API-key mode:
 
 Shortcuts and checks:
   tools     list tool names per server from the catalog (seconds; search takes ~20 s)
@@ -126,7 +133,7 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 func (a *app) rootCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "mcli",
-		Short:         "Search and call MetaMCP tools from the command line",
+		Short:         "Search and call MCP tools over Streamable HTTP",
 		Long:          rootLong,
 		Version:       version.Version,
 		SilenceUsage:  true,
@@ -144,7 +151,7 @@ func (a *app) rootCommand() *cobra.Command {
 	pf.StringVar(&a.flagURL, "url", "", "endpoint URL for this invocation (overrides MCLI_URL and the config file)")
 	pf.BoolVar(&a.noDaemon, "no-daemon", false, "run in-process without the background daemon (same as MCLI_NO_DAEMON=1)")
 
-	root.AddCommand(a.configCommand(), a.searchCommand(), a.executeCommand(), a.toolsCommand(), a.schemaCommand(),
+	root.AddCommand(a.configCommand(), a.callCommand(), a.searchCommand(), a.executeCommand(), a.toolsCommand(), a.schemaCommand(),
 		a.doctorCommand(), a.versionCommand(), a.daemonCommand(), a.internalDaemonCommand())
 	return root
 }

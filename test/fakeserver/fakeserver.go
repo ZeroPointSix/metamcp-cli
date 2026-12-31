@@ -444,7 +444,11 @@ func (s *Server) catalogScript(body string, args map[string]any) any {
 		items, cats := []any{}, []string{}
 		for _, n := range Catalog {
 			if cat == "" || category(n) == cat {
-				items = append(items, entry(n, false))
+				item := entry(n, false)
+				if args["declaration"] == true {
+					item["declaration"] = entry(n, true)["declaration"]
+				}
+				items = append(items, item)
 			}
 			if c := category(n); len(cats) == 0 || cats[len(cats)-1] != c {
 				cats = append(cats, c)

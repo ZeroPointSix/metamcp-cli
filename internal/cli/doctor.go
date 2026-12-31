@@ -179,6 +179,12 @@ usual codes (exit 2/3/4). That makes it a post-deploy smoke test:
 				return a.setResult(output.Fail(err))
 			}
 			ctx := cmd.Context()
+			if !cfg.Legacy() {
+				if len(specs)+len(wants) > 0 {
+					return output.New(output.CodeUsage, "--probe and --expect require a MetaMCP API-key endpoint")
+				}
+				return a.setResult(a.remote(ctx, cfg, "doctor", nil, timeout))
+			}
 
 			updates := make(chan map[string]any, 1)
 			go func() { updates <- checkForUpdate(ctx) }()
