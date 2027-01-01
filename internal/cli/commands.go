@@ -349,11 +349,11 @@ func (a *app) daemonCommand() *cobra.Command {
 		if err != nil {
 			return nil, err
 		}
-		return spawn.Locate(spawn.ID(cfg.URL, cfg.APIKey))
+		return spawn.Locate(spawn.IDFor(spawn.CredentialsFor(cfg)))
 	}
 	status := &cobra.Command{
 		Use:   "status",
-		Short: "Show whether a daemon serves the current endpoint and key",
+		Short: "Show whether a daemon serves the current endpoint and credentials",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			t, err := target()
@@ -409,7 +409,7 @@ func (a *app) internalDaemonCommand() *cobra.Command {
 			if err := json.NewDecoder(a.stdin).Decode(&creds); err != nil {
 				return fmt.Errorf("read credentials: %w", err)
 			}
-			if spawn.ID(creds.URL, creds.APIKey) != id {
+			if spawn.IDFor(creds) != id {
 				return errors.New("credentials do not match daemon id")
 			}
 			t, err := spawn.Locate(id)
@@ -422,7 +422,16 @@ func (a *app) internalDaemonCommand() *cobra.Command {
 					idle = d
 				}
 			}
-			err = daemon.Run(daemon.Config{Endpoint: t.Endpoint, RunLock: t.RunPath, URL: creds.URL, APIKey: creds.APIKey, Idle: idle})
+			err = daemon.Run(daemon.Config{
+				Endpoint:     t.Endpoint,
+				RunLock:      t.RunPath,
+				URL:          creds.URL,
+				APIKey:       creds.APIKey,
+				Bearer:       creds.Bearer,
+				ClientID:     creds.ClientID,
+				ClientSecret: creds.ClientSecret,
+				Idle:         idle,
+			})
 			if err != nil {
 				fmt.Fprintf(a.stderr, "daemon: %v\n", err)
 				a.exit = 1

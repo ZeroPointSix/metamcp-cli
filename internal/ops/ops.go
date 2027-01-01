@@ -12,8 +12,10 @@ import (
 
 // Operation names, shared with the IPC protocol.
 const (
-	OpSearch  = "search"
-	OpExecute = "execute"
+	OpSearch    = "search"
+	OpExecute   = "execute"
+	OpListTools = "list_tools"
+	OpCall      = "call"
 )
 
 // SearchArgs are passed through to the search_tools facade tool.
@@ -34,6 +36,11 @@ type ExecuteArgs struct {
 	Note      string `json:"note,omitempty"`
 }
 
+// ListToolsArgs controls cached tools/list reads on the daemon.
+type ListToolsArgs struct {
+	Fresh bool `json:"fresh,omitempty"`
+}
+
 // DefaultExecuteTimeout matches the server's synchronous Code Mode default.
 const DefaultExecuteTimeout = 30 * time.Second
 
@@ -52,6 +59,9 @@ func Deadline(op string, timeoutMS int) time.Duration {
 			d = time.Duration(timeoutMS) * time.Millisecond
 		}
 		return d + transportSlack
+	}
+	if (op == OpCall || op == OpListTools) && timeoutMS > 0 {
+		return time.Duration(timeoutMS) * time.Millisecond
 	}
 	return searchTimeout
 }

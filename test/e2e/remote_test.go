@@ -17,7 +17,7 @@ import (
 func TestRemote(t *testing.T) {
 	for _, mode := range []string{"portal", "hyphen", "ordinary"} {
 		t.Run(mode, func(t *testing.T) {
-			var requests, closed, calls atomic.Int32
+			var requests, closed, calls, lists atomic.Int32
 			portal := mode != "ordinary"
 			advertised := func(n string) string {
 				if mode == "hyphen" {
@@ -63,6 +63,9 @@ func TestRemote(t *testing.T) {
 					w.WriteHeader(202)
 					return
 				case "tools/list":
+					if req.Params.Cursor == "" {
+						lists.Add(1)
+					}
 					names := []string{"example.read"}
 					resp := map[string]any{}
 					if portal {
@@ -159,6 +162,16 @@ func TestRemote(t *testing.T) {
 				if calls.Load() != 7 {
 					t.Fatal("wrong number of portal calls")
 				}
+				// Daemon should have reused one session and cached tools/list across all 8 commands above.
+				if got := requests.Load(); got != 2 {
+					t.Fatalf("portal initialize count = %d, want 2 (1 import + 1 shared daemon)", got)
+				}
+				if got := lists.Load(); got != 2 {
+					t.Fatalf("portal tools/list count = %d, want 2 (1 import + 1 cached daemon)", got)
+				}
+				if st := e.mustOK("", "daemon", "status").json["data"].(map[string]any); st["running"] != true {
+					t.Fatalf("expected portal daemon running, got %v", st)
+				}
 			} else {
 				e.mustOK("", "schema", "", " example.read ", "example.read")
 				if errCode(e.run("", "schema", "  ")) != "E_USAGE" {
@@ -175,6 +188,9 @@ func TestRemote(t *testing.T) {
 				}
 				if errCode(e.run("[]", "call", "example.read", "-")) != "E_USAGE" {
 					t.Fatal("invalid arguments accepted")
+				}
+				if got := requests.Load(); got != 1 {
+					t.Fatalf("ordinary initialize count = %d, want 1 (shared daemon)", got)
 				}
 			}
 			before := calls.Load()
@@ -200,10 +216,80 @@ func TestRemote(t *testing.T) {
 					}
 				}
 			}
+			e.mustOK("", "daemon", "stop")
 			if requests.Load() == 0 || closed.Load() != requests.Load() {
-				t.Fatal("expected one DELETE per initialized session")
+				t.Fatalf("expected one DELETE per initialized session: init=%d closed=%d", requests.Load(), closed.Load())
+			}
+			// Explicit --no-daemon keeps per-invocation initialize/DELETE behavior.
+			initBefore := requests.Load()
+			closeBefore := closed.Load()
+			e.mustOK("", "--no-daemon", "tools")
+			if requests.Load() != initBefore+1 || closed.Load() != closeBefore+1 {
+				t.Fatalf("--no-daemon should open and DELETE its own session: init %d->%d closed %d->%d", initBefore, requests.Load(), closeBefore, closed.Load())
 			}
 		})
+	}
+}
+
+func TestPortalDaemonRefreshesToolsOnMissAndIsolatesCredentials(t *testing.T) {
+	var hasNewTool atomic.Bool
+	var initCount, listCount, callCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "DELETE" {
+			w.WriteHeader(204)
+			return
+		}
+		var req struct {
+			ID     any
+			Method string
+			Params struct {
+				Name string
+			}
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var result any
+		switch req.Method {
+		case "initialize":
+			initCount.Add(1)
+			w.Header().Set("Mcp-Session-Id", "sid-"+r.Header.Get("Authorization"))
+			result = json.RawMessage(`{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"portal","version":"1"}}`)
+		case "notifications/initialized":
+			w.WriteHeader(202)
+			return
+		case "tools/list":
+			listCount.Add(1)
+			defs := []any{map[string]any{"name": "portal_list_servers", "inputSchema": map[string]string{"type": "object"}}}
+			if hasNewTool.Load() {
+				defs = append(defs, map[string]any{"name": "portal_extra", "inputSchema": map[string]string{"type": "object"}})
+			}
+			result = map[string]any{"tools": defs}
+		case "tools/call":
+			callCount.Add(1)
+			result = json.RawMessage(`{"content":[{"type":"text","text":"{\"ok\":true}"}]}`)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	defer srv.Close()
+
+	e1 := newEnv(t, "MCLI_API_KEY=", "MCLI_URL="+srv.URL+"/mcp", "MCLI_BEARER_TOKEN=tok-one")
+	e1.mustOK("", "call", "portal_list_servers")
+	e1.mustOK("", "call", "portal_list_servers")
+	if initCount.Load() != 1 || listCount.Load() != 1 || callCount.Load() != 2 {
+		t.Fatalf("expected cached session: init=%d list=%d call=%d", initCount.Load(), listCount.Load(), callCount.Load())
+	}
+	// Newly advertised tool should trigger one tools/list refresh instead of stale E_TOOL_NOT_FOUND.
+	hasNewTool.Store(true)
+	e1.mustOK("", "call", "portal_extra")
+	if initCount.Load() != 1 || listCount.Load() != 2 || callCount.Load() != 3 {
+		t.Fatalf("expected single refresh on miss: init=%d list=%d call=%d", initCount.Load(), listCount.Load(), callCount.Load())
+	}
+	// Different bearer credential must isolate to its own daemon session.
+	e2 := newEnv(t, "MCLI_API_KEY=", "MCLI_URL="+srv.URL+"/mcp", "MCLI_BEARER_TOKEN=tok-two")
+	e2.vars[1] = e1.vars[1] // share same MCLI_RUNTIME_DIR
+	e2.mustOK("", "call", "portal_list_servers")
+	if initCount.Load() != 2 {
+		t.Fatalf("expected separate daemon per credential, init=%d", initCount.Load())
 	}
 }
 
@@ -258,8 +344,14 @@ func TestDirectMetaCatalog(t *testing.T) {
 				t.Fatal("missing suggestion")
 			}
 			e.mustOK("", "schema", "execute")
-			if e.srv.Created.Load() != 5 || e.srv.Deleted.Load() != 5 || e.srv.Executes.Load() != 4 {
-				t.Fatal("unexpected connection or script count")
+			e.mustOK("", "daemon", "stop")
+			if e.srv.Created.Load() != 1 || e.srv.Deleted.Load() != 1 || e.srv.Executes.Load() != 4 {
+				t.Fatalf("daemon mode: created=%d deleted=%d executes=%d, want 1/1/4", e.srv.Created.Load(), e.srv.Deleted.Load(), e.srv.Executes.Load())
+			}
+			// Explicit --no-daemon keeps per-invocation connections.
+			e.mustOK("", "--no-daemon", "tools")
+			if e.srv.Created.Load() != 2 || e.srv.Deleted.Load() != 2 || e.srv.Executes.Load() != 5 {
+				t.Fatalf("--no-daemon mode: created=%d deleted=%d executes=%d, want 2/2/5", e.srv.Created.Load(), e.srv.Deleted.Load(), e.srv.Executes.Load())
 			}
 		})
 	}

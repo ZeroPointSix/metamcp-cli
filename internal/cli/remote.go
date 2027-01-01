@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -11,10 +13,12 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ZeroPointSix/metamcp-cli/internal/config"
+	"github.com/ZeroPointSix/metamcp-cli/internal/ipc"
 	"github.com/ZeroPointSix/metamcp-cli/internal/mcpconn"
 	"github.com/ZeroPointSix/metamcp-cli/internal/ops"
 	"github.com/ZeroPointSix/metamcp-cli/internal/output"
 	"github.com/ZeroPointSix/metamcp-cli/internal/script"
+	"github.com/ZeroPointSix/metamcp-cli/internal/spawn"
 )
 
 type query struct {
@@ -122,31 +126,193 @@ func (ts toolSet) lookup(name string) string {
 	return ""
 }
 
+type remoteSession interface {
+	ListTools(ctx context.Context, fresh bool) (toolSet, error)
+	Call(ctx context.Context, name string, args any) *output.Result
+	Search(ctx context.Context, args ops.SearchArgs) *output.Result
+	Execute(ctx context.Context, args ops.ExecuteArgs) *output.Result
+	Status() mcpconn.Status
+	Cached() bool
+}
+
+type directSession struct {
+	conn *mcpconn.Conn
+}
+
+func (s *directSession) ListTools(ctx context.Context, _ bool) (toolSet, error) {
+	return s.conn.ListTools(ctx)
+}
+
+func (s *directSession) Call(ctx context.Context, name string, args any) *output.Result {
+	return ops.Call(ctx, s.conn, name, args)
+}
+
+func (s *directSession) Search(ctx context.Context, args ops.SearchArgs) *output.Result {
+	return ops.Search(ctx, s.conn, args)
+}
+
+func (s *directSession) Execute(ctx context.Context, args ops.ExecuteArgs) *output.Result {
+	return ops.Execute(ctx, s.conn, args)
+}
+
+func (s *directSession) Status() mcpconn.Status { return s.conn.Status() }
+func (s *directSession) Cached() bool           { return false }
+
+type daemonSession struct {
+	endpoint string
+}
+
+func remainingTimeoutMS(ctx context.Context) int {
+	dl, ok := ctx.Deadline()
+	if !ok {
+		return 0
+	}
+	d := time.Until(dl)
+	if d <= 0 {
+		return 1
+	}
+	return max(int(d/time.Millisecond), 1)
+}
+
+func ipcErrResult(err error) *output.Result {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return output.Fail(output.New(output.CodeTimeout, "timed out waiting for the daemon"))
+	case errors.Is(err, context.Canceled):
+		return output.Fail(output.New(output.CodeCancelled, "cancelled"))
+	default:
+		return output.Fail(output.Newf(output.CodeDaemon, "%v", err))
+	}
+}
+
+func (s *daemonSession) ListTools(ctx context.Context, fresh bool) (toolSet, error) {
+	res, err := daemonCallIPC(ctx, s.endpoint, ops.OpListTools, ops.ListToolsArgs{Fresh: fresh}, remainingTimeoutMS(ctx))
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, output.New(output.CodeTimeout, "timed out waiting for the daemon")
+		}
+		if errors.Is(err, context.Canceled) {
+			return nil, output.New(output.CodeCancelled, "cancelled")
+		}
+		return nil, err
+	}
+	if !res.OK {
+		if res.Error != nil {
+			return nil, res.Error
+		}
+		return nil, output.New(output.CodeDaemon, "failed to list tools via daemon")
+	}
+	var tools []*mcp.Tool
+	if err := json.Unmarshal(res.Data, &tools); err != nil {
+		return nil, output.Newf(output.CodeProtocol, "bad tools list from daemon: %v", err)
+	}
+	return toolSet(tools), nil
+}
+
+func (s *daemonSession) Call(ctx context.Context, name string, args any) *output.Result {
+	rawArgs := map[string]json.RawMessage{}
+	switch v := args.(type) {
+	case map[string]json.RawMessage:
+		rawArgs = v
+	case map[string]string:
+		for k, val := range v {
+			rawArgs[k], _ = json.Marshal(val)
+		}
+	case nil:
+	default:
+		if data, err := json.Marshal(v); err == nil {
+			_ = json.Unmarshal(data, &rawArgs)
+		}
+	}
+	res, err := daemonCallIPC(ctx, s.endpoint, ops.OpCall, ops.CallArgs{Name: name, Args: rawArgs}, remainingTimeoutMS(ctx))
+	if err != nil {
+		return ipcErrResult(err)
+	}
+	return res
+}
+
+func (s *daemonSession) Search(ctx context.Context, args ops.SearchArgs) *output.Result {
+	res, err := daemonCallIPC(ctx, s.endpoint, ops.OpSearch, args, remainingTimeoutMS(ctx))
+	if err != nil {
+		return ipcErrResult(err)
+	}
+	return res
+}
+
+func (s *daemonSession) Execute(ctx context.Context, args ops.ExecuteArgs) *output.Result {
+	res, err := daemonCallIPC(ctx, s.endpoint, ops.OpExecute, args, args.TimeoutMS)
+	if err != nil {
+		return ipcErrResult(err)
+	}
+	return res
+}
+
+func (s *daemonSession) Status() mcpconn.Status { return mcpconn.Status{} }
+func (s *daemonSession) Cached() bool           { return true }
+
 func (a *app) remote(parent context.Context, cfg *config.Resolved, op string, args any, timeout time.Duration) (result *output.Result) {
 	defer func() { redactDiagnostics(cfg, result) }()
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
+
+	// Keep verify/doctor and explicit --no-daemon calls direct.
+	if op != "verify" && op != "doctor" && !a.daemonDisabled() {
+		creds := spawn.CredentialsFor(cfg)
+		t, locErr := spawn.Locate(spawn.IDFor(creds))
+		if locErr == nil {
+			if err := spawn.Ensure(ctx, t, creds); err == nil {
+				res, fallback := a.remoteWithSession(ctx, cfg, op, args, &daemonSession{endpoint: t.Endpoint})
+				if !fallback {
+					return res
+				}
+				fmt.Fprintf(a.stderr, "mcli: daemon unavailable, running in-process\n")
+			} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return output.Fail(output.New(output.CodeTimeout, "timed out waiting for the daemon"))
+			} else if errors.Is(ctx.Err(), context.Canceled) {
+				return output.Fail(output.New(output.CodeCancelled, "cancelled"))
+			} else if errors.Is(err, ipc.ErrUnavailable) {
+				fmt.Fprintf(a.stderr, "mcli: daemon unavailable, running in-process: %v\n", err)
+			} else {
+				return ipcErrResult(err)
+			}
+		} else {
+			fmt.Fprintf(a.stderr, "mcli: daemon unavailable, running in-process: %v\n", locErr)
+		}
+	}
+
 	conn := mcpconn.New(mcpconn.Options{
 		URL: cfg.URL, APIKey: cfg.APIKey, Bearer: cfg.Bearer,
 		ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret,
 	})
 	defer conn.Close()
+	res, _ := a.remoteWithSession(ctx, cfg, op, args, &directSession{conn: conn})
+	return res
+}
+
+func (a *app) remoteWithSession(ctx context.Context, cfg *config.Resolved, op string, args any, sess remoteSession) (*output.Result, bool) {
 	var ts toolSet
-	ts, err := conn.ListTools(ctx)
+	ts, err := sess.ListTools(ctx, false)
 	if err != nil {
-		return output.Fail(err)
+		if sess.Cached() && errors.Is(err, ipc.ErrUnavailable) {
+			return nil, true
+		}
+		return output.Fail(err), false
 	}
-	search, execute := ts.lookup("portal-codemode-search"), ts.lookup("portal-codemode-execute")
-	portal := search != "" && execute != ""
-	meta := ts.lookup(mcpconn.ToolSearch) != "" && ts.lookup(mcpconn.ToolExecute) != ""
+	resolveTools := func(ts toolSet) (search, execute string, portal, meta bool) {
+		search, execute = ts.lookup("portal-codemode-search"), ts.lookup("portal-codemode-execute")
+		portal = search != "" && execute != ""
+		meta = ts.lookup(mcpconn.ToolSearch) != "" && ts.lookup(mcpconn.ToolExecute) != ""
+		return
+	}
+	search, execute, portal, meta := resolveTools(ts)
 	switch op {
 	case "verify":
 		if args.(bool) && !portal {
-			return output.Fail(output.New(output.CodeFacade, "missing portal Code Mode tools"))
+			return output.Fail(output.New(output.CodeFacade, "missing portal Code Mode tools")), false
 		}
-		return output.SuccessValue(true)
+		return output.SuccessValue(true), false
 	case "doctor":
-		st := conn.Status()
+		st := sess.Status()
 		kind := "mcp"
 		if portal {
 			kind = "portal"
@@ -160,33 +326,40 @@ func (a *app) remote(parent context.Context, cfg *config.Resolved, op string, ar
 		return output.SuccessValue(map[string]any{
 			"backend": kind, "endpoint": cfg.URL, "server": st.ServerName, "version": st.ServerVersion,
 			"protocol_version": st.ProtocolVersion, "tools": names,
-		})
+		}), false
 	case "call":
 		req := args.(invocation)
 		name := ts.lookup(req.name)
-		if name == "" {
-			return output.Fail(output.New(output.CodeToolNotFound, "tool not advertised by tools/list"))
+		if name == "" && sess.Cached() {
+			// Refresh cached tools/list once so newly advertised tools are discovered immediately.
+			if refreshed, rerr := sess.ListTools(ctx, true); rerr == nil {
+				ts = refreshed
+				name = ts.lookup(req.name)
+			}
 		}
-		return ops.Call(ctx, conn, name, req.args)
+		if name == "" {
+			return output.Fail(output.New(output.CodeToolNotFound, "tool not advertised by tools/list")), false
+		}
+		return sess.Call(ctx, name, req.args), false
 	case ops.OpExecute:
 		exec := args.(ops.ExecuteArgs)
 		if portal {
 			code := portalExecute + exec.Code + "\n}"
-			return ops.Call(ctx, conn, execute, map[string]string{"code": code})
+			return sess.Call(ctx, execute, map[string]string{"code": code}), false
 		}
 		if meta {
-			return ops.Execute(ctx, conn, exec)
+			return sess.Execute(ctx, exec), false
 		}
-		return output.Fail(output.New(output.CodeFacade, "no Code Mode; use mcli call <tool> -"))
+		return output.Fail(output.New(output.CodeFacade, "no Code Mode; use mcli call <tool> -")), false
 	}
 	var q query
 	if op == ops.OpSearch {
 		s := args.(ops.SearchArgs)
 		if meta && !portal {
-			return ops.Search(ctx, conn, s)
+			return sess.Search(ctx, s), false
 		}
 		if s.Mode == "semantic" || s.Cursor != "" {
-			return output.Fail(output.New(output.CodeUsage, "semantic mode and cursors require MetaMCP"))
+			return output.Fail(output.New(output.CodeUsage, "semantic mode and cursors require MetaMCP")), false
 		}
 		q = query{Category: s.Category, Words: strings.Fields(strings.ToLower(s.Query)), Limit: s.Limit}
 		if q.Limit == 0 {
@@ -194,21 +367,27 @@ func (a *app) remote(parent context.Context, cfg *config.Resolved, op string, ar
 		}
 	} else {
 		q = args.(query)
+		if op == "schema" && !portal && !ts.hasAll(q.Names) && sess.Cached() {
+			if refreshed, rerr := sess.ListTools(ctx, true); rerr == nil {
+				ts = refreshed
+				search, execute, portal, meta = resolveTools(ts)
+			}
+		}
 		if meta && !portal && (op == "tools" || !ts.hasAll(q.Names)) {
 			return a.metaCatalog(op, q, func(exec ops.ExecuteArgs) *output.Result {
-				return ops.Execute(ctx, conn, exec)
-			})
+				return sess.Execute(ctx, exec)
+			}), false
 		}
 	}
 	if q.Declarations {
-		return output.Fail(output.New(output.CodeUsage, "use schema for MCP input schemas"))
+		return output.Fail(output.New(output.CodeUsage, "use schema for MCP input schemas")), false
 	}
 	// tools and schema describe the actual HTTP surface. Search drills into
 	// the portal's child catalog; schema can also describe those children.
-	return ts.catalog(ctx, conn, op, q, search, portal)
+	return ts.catalog(ctx, sess, op, q, search, portal), false
 }
 
-func (ts toolSet) catalog(ctx context.Context, conn *mcpconn.Conn, op string, q query, search string, portal bool) *output.Result {
+func (ts toolSet) catalog(ctx context.Context, sess remoteSession, op string, q query, search string, portal bool) *output.Result {
 	childCategory := op == "tools" && q.Category != "" && q.Category != "portal"
 	childSchema := op == "schema" && !ts.hasAll(q.Names)
 	if portal && (op == ops.OpSearch || childCategory || childSchema) {
@@ -217,7 +396,7 @@ func (ts toolSet) catalog(ctx context.Context, conn *mcpconn.Conn, op string, q 
 			return output.Fail(err)
 		}
 		code := "async () => { const q = " + string(data) + ";\n" + portalSearch + "\n}"
-		res := ops.Call(ctx, conn, search, map[string]string{"code": code})
+		res := sess.Call(ctx, search, map[string]string{"code": code})
 		if res.OK && op == "schema" {
 			var out struct{ Tools []listedTool }
 			if json.Unmarshal(res.Data, &out) != nil {

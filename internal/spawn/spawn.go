@@ -48,14 +48,33 @@ type Target struct {
 
 // Credentials are handed to a new daemon over stdin.
 type Credentials struct {
-	URL    string `json:"url"`
-	APIKey string `json:"api_key"`
+	URL          string `json:"url"`
+	APIKey       string `json:"api_key,omitempty"`
+	Bearer       string `json:"bearer_token,omitempty"`
+	ClientID     string `json:"cf_client_id,omitempty"`
+	ClientSecret string `json:"cf_client_secret,omitempty"`
 }
 
-// ID derives the daemon identity from the endpoint URL and API key.
-func ID(url, apiKey string) string {
-	sum := sha256.Sum256([]byte(url + "\n" + apiKey))
+// CredentialsFor copies endpoint and authentication material from a resolved profile.
+func CredentialsFor(cfg *config.Resolved) Credentials {
+	return Credentials{
+		URL:          cfg.URL,
+		APIKey:       cfg.APIKey,
+		Bearer:       cfg.Bearer,
+		ClientID:     cfg.ClientID,
+		ClientSecret: cfg.ClientSecret,
+	}
+}
+
+// IDFor derives the daemon identity from the endpoint URL and full credential set.
+func IDFor(c Credentials) string {
+	sum := sha256.Sum256([]byte(c.URL + "\x00" + c.APIKey + "\x00" + c.Bearer + "\x00" + c.ClientID + "\x00" + c.ClientSecret))
 	return hex.EncodeToString(sum[:])[:12]
+}
+
+// ID derives the daemon identity from an endpoint URL and API key.
+func ID(url, apiKey string) string {
+	return IDFor(Credentials{URL: url, APIKey: apiKey})
 }
 
 // Locate returns the target for an id, creating the runtime directory.
@@ -194,7 +213,10 @@ func start(t *Target, creds Credentials) error {
 func daemonEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, config.EnvAPIKey+"=") {
+		if strings.HasPrefix(kv, config.EnvAPIKey+"=") ||
+			strings.HasPrefix(kv, config.EnvBearer+"=") ||
+			strings.HasPrefix(kv, config.EnvID+"=") ||
+			strings.HasPrefix(kv, config.EnvSecret+"=") {
 			continue
 		}
 		env = append(env, kv)

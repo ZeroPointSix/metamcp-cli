@@ -43,11 +43,14 @@ type Config struct {
 	Endpoint string
 	// RunLock is a file the daemon keeps locked while it runs, so that
 	// `mcli daemon stop` can wait for it to exit.
-	RunLock string
-	URL     string
-	APIKey  string
-	Idle    time.Duration
-	Logger  *log.Logger
+	RunLock      string
+	URL          string
+	APIKey       string
+	Bearer       string
+	ClientID     string
+	ClientSecret string
+	Idle         time.Duration
+	Logger       *log.Logger
 }
 
 // Status is returned by the status op.
@@ -104,9 +107,15 @@ func Run(cfg Config) error {
 	}
 	baseCtx, cancel := context.WithCancel(context.Background())
 	s := &server{
-		cfg:     cfg,
-		ln:      ln,
-		conn:    mcpconn.New(mcpconn.Options{URL: cfg.URL, APIKey: cfg.APIKey}),
+		cfg: cfg,
+		ln:  ln,
+		conn: mcpconn.New(mcpconn.Options{
+			URL:          cfg.URL,
+			APIKey:       cfg.APIKey,
+			Bearer:       cfg.Bearer,
+			ClientID:     cfg.ClientID,
+			ClientSecret: cfg.ClientSecret,
+		}),
 		log:     cfg.Logger,
 		hello:   ipc.Hello{V: ipc.ProtocolVersion, Build: version.Build(), PID: os.Getpid(), StartedAt: time.Now().UTC()},
 		slots:   make(chan struct{}, MaxInFlight),
@@ -236,7 +245,7 @@ func (s *server) handle(c net.Conn) {
 	case ipc.OpShutdown:
 		reply(okResponse(map[string]bool{"stopping": true}))
 		s.stop("shutdown requested")
-	case ops.OpSearch, ops.OpExecute:
+	case ops.OpSearch, ops.OpExecute, ops.OpListTools, ops.OpCall:
 		s.serveOp(c, r, &req, reply)
 	default:
 		reply(&ipc.Response{Error: output.Newf(output.CodeUsage, "unknown op %q", req.Op)})
@@ -288,6 +297,27 @@ func (s *server) serveOp(c net.Conn, r *bufio.Reader, req *ipc.Request, reply fu
 			break
 		}
 		res = ops.Execute(ctx, s.conn, args)
+	case ops.OpListTools:
+		var args ops.ListToolsArgs
+		if len(req.Args) > 0 {
+			if err := json.Unmarshal(req.Args, &args); err != nil {
+				res = output.Fail(output.Newf(output.CodeUsage, "bad list_tools args: %v", err))
+				break
+			}
+		}
+		tools, err := s.conn.ListToolsCached(ctx, 5*time.Minute, args.Fresh)
+		if err != nil {
+			res = output.Fail(err)
+			break
+		}
+		res = output.SuccessValue(tools)
+	case ops.OpCall:
+		var args ops.CallArgs
+		if err := json.Unmarshal(req.Args, &args); err != nil {
+			res = output.Fail(output.Newf(output.CodeUsage, "bad call args: %v", err))
+			break
+		}
+		res = ops.Call(ctx, s.conn, args.Name, args.Args)
 	}
 	code := ""
 	if res.Error != nil {

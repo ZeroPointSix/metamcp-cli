@@ -17,13 +17,15 @@ import (
 )
 
 // ProtocolVersion is bumped on any incompatible change to Request/Response.
-const ProtocolVersion = 1
+const ProtocolVersion = 2
 
 // Operations besides ops.OpSearch / ops.OpExecute.
 const (
-	OpHello    = "hello"
-	OpStatus   = "status"
-	OpShutdown = "shutdown"
+	OpHello     = "hello"
+	OpStatus    = "status"
+	OpShutdown  = "shutdown"
+	OpListTools = "list_tools"
+	OpCall      = "call"
 )
 
 // MaxMessageBytes bounds one request or response line. Code is at most 64 KiB

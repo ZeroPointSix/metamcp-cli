@@ -205,7 +205,7 @@ func validateTransport(endpoint string, protected bool) error {
 	return nil
 }
 
-// Only the legacy API-key connection can be shared with the daemon.
+// Legacy reports whether the profile uses MetaMCP's API-key /metamcp/ facade path.
 func (r *Resolved) Legacy() bool { return r.APIKey != "" && strings.Contains(r.URL, "/metamcp/") }
 
 func (r *Resolved) Require() error {
