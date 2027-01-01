@@ -47,21 +47,30 @@ func (a *app) run(ctx context.Context, cfg *config.Resolved, op string, args any
 }
 
 func (a *app) viaDaemon(ctx context.Context, cfg *config.Resolved, op string, args any, timeoutMS int) (*output.Result, error) {
-	t, err := spawn.Locate(spawn.ID(cfg.URL, cfg.APIKey))
+	creds := spawn.CredentialsFor(cfg)
+	t, err := spawn.Locate(spawn.IDFor(creds))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ipc.ErrUnavailable, err)
 	}
-	if err := spawn.Ensure(ctx, t, spawn.Credentials{URL: cfg.URL, APIKey: cfg.APIKey}); err != nil {
+	if err := spawn.Ensure(ctx, t, creds); err != nil {
 		return nil, err
 	}
-	raw, err := json.Marshal(args)
-	if err != nil {
-		return nil, err
+	return daemonCallIPC(ctx, t.Endpoint, op, args, timeoutMS)
+}
+
+func daemonCallIPC(ctx context.Context, endpoint, op string, args any, timeoutMS int) (*output.Result, error) {
+	var raw json.RawMessage
+	if args != nil {
+		var err error
+		raw, err = json.Marshal(args)
+		if err != nil {
+			return nil, err
+		}
 	}
 	deadline := ops.Deadline(op, timeoutMS) + ipcSlack
 	cctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
-	resp, err := ipc.Call(cctx, t.Endpoint, &ipc.Request{Op: op, Args: raw, TimeoutMS: timeoutMS})
+	resp, err := ipc.Call(cctx, endpoint, &ipc.Request{Op: op, Args: raw, TimeoutMS: timeoutMS})
 	if err != nil {
 		return nil, err
 	}

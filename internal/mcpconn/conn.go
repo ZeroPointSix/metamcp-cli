@@ -53,6 +53,10 @@ type Conn struct {
 	connectedAt time.Time
 	rebuilds    int
 	closed      bool
+
+	tools    []*mcp.Tool
+	toolsGen uint64
+	toolsAt  time.Time
 }
 
 // liveSession tracks one MCP session and the calls in flight on it. A session
@@ -153,6 +157,9 @@ func (c *Conn) retire(s *liveSession) {
 	c.mu.Lock()
 	if c.cur == s {
 		c.cur = nil
+		c.tools = nil
+		c.toolsGen = 0
+		c.toolsAt = time.Time{}
 		c.rebuilds++
 	}
 	first := !s.retired
@@ -259,6 +266,58 @@ func (c *Conn) ListTools(ctx context.Context) ([]*mcp.Tool, error) {
 	}
 }
 
+// ListToolsCached returns the advertised tools for the active session, caching
+// them for ttl so callers do not repeat tools/list on every invocation. The
+// cache is tied to the session generation and cleared when the session resets.
+func (c *Conn) ListToolsCached(ctx context.Context, ttl time.Duration, fresh bool) ([]*mcp.Tool, error) {
+	if !fresh && ttl > 0 {
+		c.mu.Lock()
+		if c.cur != nil && c.tools != nil && c.toolsGen == c.cur.gen && time.Since(c.toolsAt) < ttl {
+			out := make([]*mcp.Tool, len(c.tools))
+			copy(out, c.tools)
+			c.mu.Unlock()
+			return out, nil
+		}
+		c.mu.Unlock()
+	}
+	for attempt := 0; ; attempt++ {
+		s, err := c.acquire(ctx)
+		if err != nil {
+			return nil, err
+		}
+		rec := &statusRecorder{}
+		var tools []*mcp.Tool
+		var listErr error
+		for tool, err := range s.sess.Tools(withRecorder(ctx, rec), nil) {
+			if err != nil {
+				listErr = err
+				break
+			}
+			tools = append(tools, tool)
+		}
+		c.release(s)
+		if listErr == nil {
+			c.mu.Lock()
+			if c.cur == s && !s.retired {
+				cached := make([]*mcp.Tool, len(tools))
+				copy(cached, tools)
+				c.tools = cached
+				c.toolsGen = s.gen
+				c.toolsAt = time.Now()
+			}
+			c.mu.Unlock()
+			return tools, nil
+		}
+		if retryable(ctx, s, rec, listErr) {
+			c.retire(s)
+			if attempt == 0 {
+				continue
+			}
+		}
+		return nil, classify(ctx, listErr, rec, false)
+	}
+}
+
 // Status describes the session for `mcli daemon status`.
 type Status struct {
 	Connected       bool      `json:"connected"`
@@ -298,6 +357,9 @@ func (c *Conn) Close() error {
 	c.mu.Lock()
 	s := c.cur
 	c.cur = nil
+	c.tools = nil
+	c.toolsGen = 0
+	c.toolsAt = time.Time{}
 	c.closed = true
 	if s != nil {
 		s.retired = true

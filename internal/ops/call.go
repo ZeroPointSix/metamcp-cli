@@ -2,10 +2,17 @@ package ops
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/ZeroPointSix/metamcp-cli/internal/mcpconn"
 	"github.com/ZeroPointSix/metamcp-cli/internal/output"
 )
+
+// CallArgs invokes an advertised tool with exact raw JSON arguments over IPC.
+type CallArgs struct {
+	Name string                     `json:"name"`
+	Args map[string]json.RawMessage `json:"args,omitempty"`
+}
 
 // Call preserves ordinary MCP results without applying MetaMCP's private
 // envelope heuristics. A tool failure is not a transport retry signal.
