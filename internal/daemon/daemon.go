@@ -317,6 +317,9 @@ func (s *server) serveOp(c net.Conn, r *bufio.Reader, req *ipc.Request, reply fu
 			res = output.Fail(output.Newf(output.CodeUsage, "bad call args: %v", err))
 			break
 		}
+		if args.Args == nil {
+			args.Args = map[string]json.RawMessage{}
+		}
 		res = ops.Call(ctx, s.conn, args.Name, args.Args)
 	}
 	code := ""

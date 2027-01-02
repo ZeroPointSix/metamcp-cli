@@ -1,9 +1,12 @@
 package mcpconn_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -193,5 +196,65 @@ func TestUnreachable(t *testing.T) {
 	var e *output.Error
 	if r.OK || !errors.As(r.Error, &e) || e.Code != output.CodeNetwork {
 		t.Fatalf("got %+v", r.Error)
+	}
+}
+
+func TestCallToolNormalizesNilArguments(t *testing.T) {
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		var req struct {
+			ID     any
+			Method string
+			Params struct {
+				Arguments json.RawMessage
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "initialize":
+			w.Header().Set("Mcp-Session-Id", "sid")
+			result = json.RawMessage(`{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"test","version":"1"}}`)
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case "tools/call":
+			seen = append(seen, string(bytes.TrimSpace(req.Params.Arguments)))
+			result = json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	defer srv.Close()
+
+	c := mcpconn.New(mcpconn.Options{URL: srv.URL + "/mcp"})
+	defer c.Close()
+
+	var nilRaw map[string]json.RawMessage
+	var nilAny map[string]any
+	var nilStr map[string]string
+	for _, tc := range []any{nil, nilRaw, nilAny, nilStr} {
+		if _, err := c.CallTool(ctx(t), "zero_arg", tc); err != nil {
+			t.Fatalf("CallTool(%T): %v", tc, err)
+		}
+	}
+	if len(seen) != 4 {
+		t.Fatalf("saw %d calls, want 4", len(seen))
+	}
+	for i, got := range seen {
+		if got != "{}" {
+			t.Errorf("call %d arguments = %q, want %q", i, got, "{}")
+		}
 	}
 }

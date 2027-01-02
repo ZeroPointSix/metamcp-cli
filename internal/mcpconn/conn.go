@@ -5,6 +5,7 @@ package mcpconn
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sync"
@@ -198,9 +199,30 @@ func retryable(ctx context.Context, s *liveSession, rec *statusRecorder, err err
 	return s.missing(250 * time.Millisecond)
 }
 
+func nonNilArgs(args any) any {
+	switch v := args.(type) {
+	case nil:
+		return map[string]any{}
+	case map[string]json.RawMessage:
+		if v == nil {
+			return map[string]json.RawMessage{}
+		}
+	case map[string]any:
+		if v == nil {
+			return map[string]any{}
+		}
+	case map[string]string:
+		if v == nil {
+			return map[string]string{}
+		}
+	}
+	return args
+}
+
 // CallTool calls a tool, rebuilding the session and retrying once if the
 // server reports the session as gone.
 func (c *Conn) CallTool(ctx context.Context, name string, args any) (*mcp.CallToolResult, error) {
+	args = nonNilArgs(args)
 	for attempt := 0; ; attempt++ {
 		s, err := c.acquire(ctx)
 		if err != nil {
