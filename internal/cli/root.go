@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -30,6 +31,9 @@ Set MCLI_URL and, when required, MCLI_BEARER_TOKEN or the pair
 MCLI_CF_CLIENT_ID and MCLI_CF_CLIENT_SECRET. Use mcli config import to
 verify and save the environment. Portal scripts use codemode.<tool>(args).
 Run mcli tools for the HTTP surface and mcli search for portal child tools.
+CF portal: use mcli tools --category github and mcli schema github_get_me.
+  printf '%s' 'return await codemode.github_get_me({});' | mcli execute -
+The portal has no in-script tools.list/search or --note audit log.
 
 MetaMCP API-key mode:
 
@@ -153,7 +157,20 @@ func (a *app) rootCommand() *cobra.Command {
 
 	root.AddCommand(a.configCommand(), a.callCommand(), a.searchCommand(), a.executeCommand(), a.toolsCommand(), a.schemaCommand(),
 		a.doctorCommand(), a.versionCommand(), a.daemonCommand(), a.internalDaemonCommand())
+	if os.Getenv("MCLI_PROGRAM_NAME") == "metamcp" {
+		root.Use = "metamcp"
+		setHelpName(root, root.Use)
+	}
 	return root
+}
+
+func setHelpName(cmd *cobra.Command, name string) {
+	cmd.Short = strings.ReplaceAll(cmd.Short, "mcli", name)
+	cmd.Long = strings.ReplaceAll(cmd.Long, "mcli", name)
+	cmd.Example = strings.ReplaceAll(cmd.Example, "mcli", name)
+	for _, child := range cmd.Commands() {
+		setHelpName(child, name)
+	}
 }
 
 // resolve loads the effective configuration and requires URL + key.

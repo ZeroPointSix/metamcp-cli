@@ -8,7 +8,7 @@
 | CF Portal | `MCLI_CF_CLIENT_ID` + `MCLI_CF_CLIENT_SECRET`，分别发送 CF-Access-Client-Id 和 CF-Access-Client-Secret；可叠加 Bearer | 按公布名称调用 `portal_codemode_search` 和 `portal_codemode_execute`，也认连字符拼写。`tools` 列门面；`tools --category github`、`search` 查询子工具；`schema` 可分别查门面或子工具。 |
 | 旧 MetaMCP | `MCLI_API_KEY` | `/metamcp/` 路径保留 daemon、搜索排名、声明、探针和脚本语义。其他路径或 Bearer 直连发现 search_tools + execute 时，支持 search、execute、tools（含分类和声明）与 schema，不使用 daemon。 |
 
-`mcli call NAME [文件或 -] --timeout 2m` 可设置发现及调用的客户端总时限（默认 60 秒）。JSON 参数文件和标准输入上限为 256 KiB；超限返回 `E_USAGE`。超时不代表服务端未执行，请先检查结果再重试写操作。
+`mcli call NAME [文件或 -] --timeout 2m` 可设置发现及调用的客户端总时限（默认 60 秒）。JSON 参数文件和标准输入通常上限为 256 KiB；非旧网关的 `portal_codemode_execute` 参数放宽到 4 MiB。输入超限返回 `E_USAGE`。超时不代表服务端未执行，请先检查结果再重试写操作。
 
 `mcli config import` 从环境验证并原子写入 0600 文件；加 `--portal` 强制校验两个 Code Mode 工具。环境中有任何凭证（包括旧 `MCLI_API_KEY`）时必须同时设置 `MCLI_URL`，不能仅靠 `--url` 或文件补地址。环境整组覆盖文件，不拼接。使用已保存的配置时请清除环境凭证；切换匿名目标请另选 `MCLI_CONFIG`。目标与凭证所属的完整 URL（含端口、路径）不一致会在联网前返回 `E_CONFIG`。不跟随 HTTP 重定向。CF 和 Bearer 要求 HTTPS（本地回环测试除外）。
 
@@ -25,6 +25,14 @@ JS
 ```
 
 门户执行保留原生 `codemode.github_get_me({})`，并将 `tools.github.get_me({})`、`tools.call("github__get_me", {})` 映射到同名工具。仅转换分隔符，不保证两端目录完全相同。脚本由服务端执行，CLI 自动补充 async 包装和 unwrap 注释。门户搜索为关键字匹配，不支持 MetaMCP 的语义搜索、游标或脚本内 tools.list。直连 doctor 只握手并列工具，不调用子工具。若仅需透传，`mcli call NAME -` 从 stdin 读 JSON。
+
+### CF Portal 执行与查询
+
+- `execute` 推荐传函数体，独立的无参箭头函数也会执行。没有返回值时 `data` 为 `null` 并带 `W_NO_RETURN`，与 `return null` 或 `return "undefined"` 不同。`console.log` 写入 `console`，`--note` 不发送并提示 `W_NOTE_IGNORED`。包装脚本可设 `MCLI_PROGRAM_NAME=metamcp` 切换帮助中的命令名，不改变连接。
+- 字符串不会二次解析。长 ID 应在源头保留为字符串，例如 `return "7213000000000000001"`。JS 数字一旦超过 `Number.MAX_SAFE_INTEGER` 并丢失精度，CLI 无法恢复。
+- `execute` 的源文件和转译后代码各有 4 MiB 客户端上限，守护进程单条 JSON 消息含转义不得超过 8 MiB。服务端仍可能有更低上限。`--timeout` 为客户端等待总时限（默认 30 秒），不能延长门户约 60 秒的运行上限。长任务用上游后台执行，再按任务 ID 查询。超时或 CPU 限额为 `E_TIMEOUT`，退出码 4，写入结果未知。
+- 结果、日志与封装编码合计超过约 24,000 字符时返回 `E_OUTPUT_LIMIT`（退出码 5）、`W_OUTPUT_TRUNCATED`、`meta.truncated`，可知时附 `meta.original_length`。只读任务可用 `return text.slice(0, 20000)` 分段取；写入请先回查，不要直接重跑。
+- `tools --category sandbox-use` 与 `sandbox_use` 可匹配同一服务；`schema github__get_me` 可用唯一别名。批量 schema 自动分段，单项超限仍会明确报错。`search` 优先匹配名称，`total` 为应用 `--limit` 前的命中数，无全词结果时回退到部分匹配。缺少工具时只做只读候选查询，不自动重试调用。
 
 ## MetaMCP 旧网关
 

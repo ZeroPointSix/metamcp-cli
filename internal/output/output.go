@@ -30,6 +30,7 @@ const (
 	CodeAuth           = "E_AUTH"
 	CodeNetwork        = "E_NETWORK"
 	CodeTimeout        = "E_TIMEOUT"
+	CodeOutputLimit    = "E_OUTPUT_LIMIT"
 	CodeCancelled      = "E_CANCELLED"
 	CodeServer         = "E_SERVER"
 	CodeRateLimited    = "E_RATE_LIMITED"
@@ -65,7 +66,7 @@ var exitByCode = map[string]int{
 	CodeRateLimited:         ExitLimit,
 	CodeCapacity:            ExitLimit,
 	"E_CALL_LIMIT":          ExitLimit,
-	"E_OUTPUT_LIMIT":        ExitLimit,
+	CodeOutputLimit:         ExitLimit,
 	"E_MEMORY_LIMIT":        ExitLimit,
 	"E_TOOL_LIST_TOO_LARGE": ExitLimit,
 }
@@ -133,6 +134,8 @@ func Newf(code, format string, args ...any) *Error {
 
 // Meta summarises a Code Mode execution (from _meta["metamcp/codeMode"]).
 type Meta struct {
+	Truncated      bool   `json:"truncated,omitempty"`
+	OriginalLength int    `json:"original_length,omitempty"`
 	TraceID        string `json:"trace_id,omitempty"`
 	Partial        bool   `json:"partial"`
 	TerminalReason string `json:"terminal_reason,omitempty"`

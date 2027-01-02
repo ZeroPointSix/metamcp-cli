@@ -185,9 +185,14 @@ func verifyConn(ctx context.Context, conn *mcpconn.Conn) ([]string, error) {
 func (a *app) searchCommand() *cobra.Command {
 	var args ops.SearchArgs
 	cmd := &cobra.Command{
-		Use:   "search <query...>",
+		Use:   "search [query...]",
 		Short: "Find tools by describing the capability you need",
-		Long: `Search the endpoint's upstream tools (MetaMCP search_tools).
+		Long: `CF portal: keyword search ranks name hits first. Check total before
+raising --limit. If no tool matches every word, partial matches are shown.
+Use mcli schema github_get_me for inputs. A category alone also works on CF.
+No semantic mode, cursor or audit note.
+
+Legacy MetaMCP (search_tools):
 
 Returns tool cards: name, category, description and a TypeScript call
 signature to use inside "mcli execute". Prefer one broad query ("github")
@@ -197,10 +202,10 @@ before calling the tool; do not guess omitted arguments.`,
 		Example: `  mcli search github pull request
   mcli search "send email" --limit 10
   mcli search issues --category linear`,
-		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, words []string) error {
 			args.Query = strings.TrimSpace(strings.Join(words, " "))
-			if args.Query == "" {
+			args.Category = strings.TrimSpace(args.Category)
+			if args.Query == "" && args.Category == "" {
 				return output.New(output.CodeUsage, "query is empty")
 			}
 			switch args.Mode {
@@ -215,6 +220,9 @@ before calling the tool; do not guess omitted arguments.`,
 			if err != nil {
 				return a.setResult(output.Fail(err))
 			}
+			if args.Query == "" && cfg.Legacy() {
+				return output.New(output.CodeUsage, "legacy MetaMCP requires a search query")
+			}
 			return a.setResult(a.run(cmd.Context(), cfg, ops.OpSearch, args, 0))
 		},
 	}
@@ -223,7 +231,7 @@ before calling the tool; do not guess omitted arguments.`,
 	f.StringVar(&args.Category, "category", "", "restrict to one MCP server category")
 	f.StringVar(&args.Mode, "mode", "", "auto, keyword or semantic (server default auto)")
 	f.StringVar(&args.Cursor, "cursor", "", "pagination cursor from a previous next_cursor")
-	f.StringVar(&args.Note, "note", "", "one-line intent recorded in the audit log (no secrets)")
+	f.StringVar(&args.Note, "note", "", "legacy MetaMCP audit note; ignored on CF (no secrets)")
 	return cmd
 }
 
@@ -236,10 +244,20 @@ func (a *app) executeCommand() *cobra.Command {
 		Use:   "execute <file.ts|file.js|->",
 		Short: "Run a TypeScript/JavaScript tool script on the server",
 		Long: `Run a script in a Code Mode sandbox. "-" reads the script from stdin.
-On a CF portal, use return await codemode.github_get_me({}); the CLI wraps
-the script as an async function. No script is evaluated on the local host.
+No script is evaluated on the local host. Use a function body with return.
 
-On MetaMCP, the script is a function body: top-level await, "return" the result. Tools are
+CF portal:
+  Discover names with mcli search, mcli tools --category github and mcli schema.
+  Use return await codemode.github_get_me({}); or tools.github.get_me({}).
+  A standalone zero-argument arrow is also invoked. No return gives null with
+  W_NO_RETURN. console.log is captured in console. --note is not recorded.
+  CLI input and transpiled code limits: 4 MiB each (daemon: 8 MiB encoded).
+  Output over about 24,000 characters including console and encoding fails
+  with E_OUTPUT_LIMIT. For reads, filter fields or return text.slice(0, 20000).
+  --timeout bounds the client wait including discovery. The portal may stop
+  after about 60s regardless. Use upstream background jobs and poll status.
+
+Legacy MetaMCP only: the script is a function body with top-level await. Tools are
 reached only through the global "tools" object:
   await tools.<server>.<tool>(args)        // signature from "mcli search"
   await tools.VPS["run-script"](args)      // names with "-" need brackets
@@ -265,43 +283,43 @@ E_SERVER and E_DAEMON during a MetaMCP restart or deploy: the request may have
 run before the server went away. (A session the server merely forgot, HTTP
 404, is rebuilt and retried once automatically, because nothing ran.)
 
-Long-running upstream work (for example VPS exec) is bounded by the tool's own
-arguments (expire_time_ms / kill_time_ms) and by --timeout; raise both rather
-than wrapping the call in a retry loop.`,
-		Example: `  mcli execute task.ts
-  mcli execute task.ts --timeout 2m --note "triage open PRs"
-  mcli execute - <<'EOF'
-  const me = await tools.github.get_me({});
-  const list = await tools.list({ category: "github" });
-  return { login: me.login, githubTools: list.length };
-  EOF`,
+On either backend, check the target before repeating a write.`,
+		Example: `  printf '%s' 'return 42;' | mcli execute -
+  printf '%s' 'console.log("ready"); return "1.10";' | mcli execute - --timeout 10s
+  printf '%s' 'return await tools.github.get_me({});' | mcli execute -`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, files []string) error {
 			if timeout <= 0 {
 				return output.New(output.CodeUsage, "--timeout must be positive")
 			}
-			src, name, err := script.Read(files[0], a.stdin)
+			cfg, cfgErr := a.resolve()
+			sourceLimit, codeLimit := script.MaxSourceBytes, script.MaxCodeBytes
+			if cfgErr == nil && !cfg.Legacy() {
+				sourceLimit, codeLimit = script.MaxPortalBytes, script.MaxPortalBytes
+			}
+			src, name, err := script.ReadLimit(files[0], a.stdin, sourceLimit)
 			if err != nil {
 				return a.setResult(output.Fail(err))
 			}
-			prepared, err := script.Prepare(src, name)
+			prepared, err := script.PrepareLimit(src, name, codeLimit)
 			if err != nil {
 				return a.setResult(output.Fail(err))
 			}
-			cfg, err := a.resolve()
-			if err != nil {
-				return a.setResult(output.Fail(err))
+			if cfgErr != nil {
+				return a.setResult(output.Fail(cfgErr))
 			}
-			args := ops.ExecuteArgs{Code: prepared.Code, TimeoutMS: int(timeout / time.Millisecond), Note: note}
+			args := ops.ExecuteArgs{Code: prepared.Code, TimeoutMS: max(1, int(timeout/time.Millisecond)), Note: note}
 			res := a.run(cmd.Context(), cfg, ops.OpExecute, args, args.TimeoutMS)
 			remapPositions(res, prepared)
-			capabilityHint(res)
-			a.suggestToolNames(cmd.Context(), cfg, res)
+			if cfg.Legacy() {
+				capabilityHint(res)
+				a.suggestToolNames(cmd.Context(), cfg, res)
+			}
 			return a.setResult(res)
 		},
 	}
-	cmd.Flags().DurationVar(&timeout, "timeout", ops.DefaultExecuteTimeout, "server-side execution timeout")
-	cmd.Flags().StringVar(&note, "note", "", "one-line intent recorded in the audit log (no secrets)")
+	cmd.Flags().DurationVar(&timeout, "timeout", ops.DefaultExecuteTimeout, "CF client deadline; legacy MetaMCP server execution timeout")
+	cmd.Flags().StringVar(&note, "note", "", "legacy MetaMCP audit note; ignored on CF (no secrets)")
 	return cmd
 }
 

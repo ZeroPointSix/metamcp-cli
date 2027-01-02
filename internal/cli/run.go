@@ -23,7 +23,11 @@ const ipcSlack = 5 * time.Second
 // delivered: re-running an execute whose outcome is unknown could repeat a write.
 func (a *app) run(ctx context.Context, cfg *config.Resolved, op string, args any, timeoutMS int) (result *output.Result) {
 	if !cfg.Legacy() {
-		return a.remote(ctx, cfg, op, args, ops.Deadline(op, timeoutMS))
+		deadline := ops.Deadline(op, timeoutMS)
+		if op == ops.OpExecute && timeoutMS > 0 {
+			deadline = time.Duration(timeoutMS) * time.Millisecond
+		}
+		return a.remote(ctx, cfg, op, args, deadline)
 	}
 	defer func() { redactDiagnostics(cfg, result) }()
 	if !a.daemonDisabled() {
@@ -71,6 +75,9 @@ func daemonCallIPC(ctx context.Context, endpoint, op string, args any, timeoutMS
 	cctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	resp, err := ipc.Call(cctx, endpoint, &ipc.Request{Op: op, Args: raw, TimeoutMS: timeoutMS})
+	if errors.Is(err, ipc.ErrTooLarge) {
+		return output.Fail(output.New(output.CodeUsage, "encoded request exceeds the CLI daemon's 8 MiB limit; reduce input or use --no-daemon")), nil
+	}
 	if err != nil {
 		return nil, err
 	}

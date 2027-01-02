@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"time"
 
 	"github.com/ZeroPointSix/metamcp-cli/internal/output"
@@ -28,8 +29,7 @@ const (
 	OpCall      = "call"
 )
 
-// MaxMessageBytes bounds one request or response line. Code is at most 64 KiB
-// (JSON escaping can grow it); results are at most 1 MiB server-side.
+// MaxMessageBytes bounds one request or response line, including JSON escapes.
 const MaxMessageBytes = 8 << 20
 
 // Request is one CLI -> daemon message.
@@ -66,6 +66,8 @@ var ErrUnavailable = errors.New("daemon unavailable")
 // arrived. The outcome is unknown.
 var ErrBroken = errors.New("daemon connection lost")
 
+var ErrTooLarge = errors.New("encoded message exceeds daemon limit")
+
 // Call sends req to the daemon at endpoint and waits for the response.
 func Call(ctx context.Context, endpoint string, req *Request) (*Response, error) {
 	conn, err := Dial(ctx, endpoint)
@@ -81,12 +83,21 @@ func Call(ctx context.Context, endpoint string, req *Request) (*Response, error)
 
 	req.V = ProtocolVersion
 	if err := WriteMessage(conn, req); err != nil {
+		if errors.Is(err, ErrTooLarge) {
+			return nil, err
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	var resp Response
 	if err := ReadMessage(bufio.NewReader(conn), &resp); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return nil, context.DeadlineExceeded
 		}
 		return nil, fmt.Errorf("%w: %v", ErrBroken, err)
 	}
@@ -98,6 +109,9 @@ func WriteMessage(w io.Writer, v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
 		return err
+	}
+	if len(data) > MaxMessageBytes {
+		return ErrTooLarge
 	}
 	_, err = w.Write(append(data, '\n'))
 	return err

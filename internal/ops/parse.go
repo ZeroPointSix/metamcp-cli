@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -64,15 +65,11 @@ func payload(res *mcp.CallToolResult) (json.RawMessage, string, bool) {
 }
 
 func compact(s string) json.RawMessage {
-	var v any
-	if err := json.Unmarshal([]byte(s), &v); err != nil {
+	var buf bytes.Buffer
+	if json.Compact(&buf, []byte(s)) != nil {
 		return json.RawMessage(s)
 	}
-	data, err := json.Marshal(v)
-	if err != nil {
-		return json.RawMessage(s)
-	}
-	return data
+	return buf.Bytes()
 }
 
 // facadeError recognises {"error": "..."} payloads.

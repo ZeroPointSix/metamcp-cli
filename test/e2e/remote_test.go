@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ZeroPointSix/metamcp-cli/test/fakeserver"
 )
@@ -83,6 +84,9 @@ func TestRemote(t *testing.T) {
 					}
 					resp["tools"] = defs
 					result = resp
+				case "notifications/cancelled":
+					w.WriteHeader(http.StatusAccepted)
+					return
 				case "tools/call":
 					calls.Add(1)
 					rawArgs := bytes.TrimSpace(req.Params.Arguments)
@@ -94,6 +98,30 @@ func TestRemote(t *testing.T) {
 						t.Errorf("tools/call %s: invalid arguments %q: %v", req.Params.Name, string(rawArgs), err)
 					}
 					code := a["code"]
+					if strings.Contains(code, "slowFixture") {
+						select {
+						case <-r.Context().Done():
+							return
+						case <-time.After(6 * time.Second):
+							t.Error("client did not cancel the call")
+							return
+						}
+					}
+					if strings.Contains(code, "cpuFixture") {
+						result = json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"Worker exceeded CPU time limit"}]}`)
+						break
+					}
+					if strings.Contains(code, "largeFixture") {
+						if !strings.Contains(code, strings.Repeat("x", 1<<20)) {
+							t.Error("1 MiB payload cut short")
+						}
+						if strings.HasPrefix(code, "/* @codemode") {
+							result = json.RawMessage(`{"content":[{"type":"text","text":"{\"mcli\":1,\"value\":1048576}"}]}`)
+						} else {
+							result = json.RawMessage(`{"content":[{"type":"text","text":"1048576"}]}`)
+						}
+						break
+					}
 					if strings.Contains(code, "failFixture") || a["arg"] == "failFixture" {
 						msg := strings.Join([]string{"ReferenceError: Unknown tool: github__get_me", h.Get("Authorization"), h.Get("CF-Access-Client-Id"), h.Get("CF-Access-Client-Secret")}, " ")
 						result = map[string]any{"isError": true, "content": []any{map[string]string{"type": "text", "text": msg}}}
@@ -112,10 +140,15 @@ func TestRemote(t *testing.T) {
 						if !strings.Contains(code, `a\"b`) {
 							t.Error("unescaped query or unexpected child filter")
 						}
+						result = json.RawMessage(`{"content":[],"structuredContent":{"count":0,"total":0,"tools":[]}}`)
 					case advertised("portal_codemode_execute"):
 						if code == "async () => 42" && len(a) == 1 {
 							break
 						}
+						if !strings.Contains(code, "mcli:1") {
+							t.Error("missing typed portal response")
+						}
+						result = json.RawMessage(`{"content":[{"type":"text","text":"{\"mcli\":1,\"value\":42}"}]}`)
 						if len(a) != 1 || !strings.HasPrefix(code, "/* @codemode unwrap-mcp-results */ async () => {") || !(strings.Contains(code, "codemode.example_read") || strings.Contains(code, "tools.github.get_me")) {
 							t.Error("unexpected execute program")
 						}
@@ -180,6 +213,34 @@ func TestRemote(t *testing.T) {
 				if st := e.mustOK("", "daemon", "status").json["data"].(map[string]any); st["running"] != true {
 					t.Fatalf("expected portal daemon running, got %v", st)
 				}
+				if mode == "portal" {
+					if r := e.mustOK("", "search", "--category", "github", "--note", "intent"); !strings.Contains(r.stdout, "github_get_me") || !strings.Contains(r.stdout, "W_NOTE_IGNORED") {
+						t.Fatalf("category-only search: %s", r.stdout)
+					}
+					before := calls.Load()
+					large := `const largeFixture="` + strings.Repeat("x", 1<<20) + `"; return largeFixture.length;`
+					if e.mustOK(large, "execute", "-").json["data"] != float64(1<<20) {
+						t.Fatal("wrong large script response")
+					}
+					args, _ := json.Marshal(map[string]string{"code": "async () => {" + large + "}"})
+					e.mustOK(string(args), "call", "portal-codemode-execute", "-")
+					if calls.Load() != before+2 || requests.Load() != 2 {
+						t.Fatal("large calls did not reuse the daemon")
+					}
+					if r := e.run(`return "`+strings.Repeat("<", 2<<20)+`"`, "execute", "-"); errCode(r) != "E_USAGE" || !strings.Contains(r.stdout, "8 MiB") || calls.Load() != before+2 {
+						t.Fatalf("IPC size guard: %s", r.stdout)
+					}
+					if r := e.run(`return cpuFixture()`, "execute", "-", "--timeout", "100s", "--note", "intent"); r.exit != 4 || errCode(r) != "E_TIMEOUT" || !strings.Contains(r.stdout, "W_NOTE_IGNORED") || !strings.Contains(r.stdout, "W_PORTAL_TIMEOUT") {
+						t.Fatalf("portal CPU limit: %s", r.stdout)
+					}
+					start := time.Now()
+					r := e.run(`return slowFixture()`, "execute", "-", "--timeout", "2s")
+					elapsed := time.Since(start)
+					t.Logf("daemon deadline: %v, exit %d", elapsed, r.exit)
+					if r.exit != 4 || errCode(r) != "E_TIMEOUT" || elapsed < 1800*time.Millisecond || elapsed > 4*time.Second || calls.Load() != before+4 {
+						t.Fatalf("deadline or replay: %v %s", elapsed, r.stdout)
+					}
+				}
 			} else {
 				e.mustOK("", "schema", "", " example.read ", "example.read")
 				if errCode(e.run("", "schema", "  ")) != "E_USAGE" {
@@ -236,6 +297,16 @@ func TestRemote(t *testing.T) {
 				t.Fatalf("--no-daemon should open and DELETE its own session: init %d->%d closed %d->%d", initBefore, requests.Load(), closeBefore, closed.Load())
 			}
 		})
+	}
+}
+
+func TestPortalWrapperHelp(t *testing.T) {
+	e := newEnv(t, "MCLI_PROGRAM_NAME=metamcp")
+	for _, cmd := range [][]string{{"--help"}, {"execute", "--help"}, {"schema", "--help"}, {"search", "--help"}, {"tools", "--help"}} {
+		out, err := e.command("", cmd...).Output()
+		if err != nil || strings.Contains(string(out), "mcli ") || !strings.Contains(string(out), "metamcp ") || !strings.Contains(string(out), "CF portal") {
+			t.Errorf("%v: %v %s", cmd, err, out)
+		}
 	}
 }
 

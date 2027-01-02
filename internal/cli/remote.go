@@ -56,7 +56,11 @@ func (a *app) callCommand() *cobra.Command {
 				}
 				args["code"], _ = json.Marshal(code)
 			} else if len(argv) == 2 {
-				data, err := script.ReadJSON(argv[1], a.stdin)
+				limit := script.MaxSourceBytes
+				if !cfg.Legacy() && strings.ReplaceAll(argv[0], "-", "_") == "portal_codemode_execute" {
+					limit = script.MaxPortalBytes
+				}
+				data, err := script.ReadJSONLimit(argv[1], a.stdin, limit)
 				if err != nil {
 					return a.setResult(output.Fail(err))
 				}
@@ -340,14 +344,21 @@ func (a *app) remoteWithSession(ctx context.Context, cfg *config.Resolved, op st
 		if name == "" {
 			return output.Fail(output.New(output.CodeToolNotFound, "tool not advertised by tools/list")), false
 		}
-		return sess.Call(ctx, name, req.args), false
+		res := sess.Call(ctx, name, req.args)
+		if portal && (name == execute || name == search) {
+			res = portalStatus(res)
+		}
+		return res, false
 	case ops.OpExecute:
 		exec := args.(ops.ExecuteArgs)
 		if portal {
-			code := portalExecute + exec.Code + "\n}"
-			return sess.Call(ctx, execute, map[string]string{"code": code}), false
+			res := portalRun(ctx, sess, execute, search, exec)
+			return res, false
 		}
 		if meta {
+			if len(exec.Code) > script.MaxCodeBytes {
+				return output.Fail(output.Newf(output.CodeScriptTooLarge, "legacy MetaMCP accepts at most %d bytes of code", script.MaxCodeBytes)), false
+			}
 			return sess.Execute(ctx, exec), false
 		}
 		return output.Fail(output.New(output.CodeFacade, "no Code Mode; use mcli call <tool> -")), false
@@ -355,6 +366,9 @@ func (a *app) remoteWithSession(ctx context.Context, cfg *config.Resolved, op st
 	var q query
 	if op == ops.OpSearch {
 		s := args.(ops.SearchArgs)
+		if !portal && s.Query == "" {
+			return output.Fail(output.New(output.CodeUsage, "a category-only search requires a CF portal")), false
+		}
 		if meta && !portal {
 			return sess.Search(ctx, s), false
 		}
@@ -384,31 +398,18 @@ func (a *app) remoteWithSession(ctx context.Context, cfg *config.Resolved, op st
 	}
 	// tools and schema describe the actual HTTP surface. Search drills into
 	// the portal's child catalog; schema can also describe those children.
-	return ts.catalog(ctx, sess, op, q, search, portal), false
+	res := ts.catalog(ctx, sess, op, q, search, portal)
+	if portal && op == ops.OpSearch && args.(ops.SearchArgs).Note != "" {
+		portalNote(res)
+	}
+	return res, false
 }
 
 func (ts toolSet) catalog(ctx context.Context, sess remoteSession, op string, q query, search string, portal bool) *output.Result {
 	childCategory := op == "tools" && q.Category != "" && q.Category != "portal"
 	childSchema := op == "schema" && !ts.hasAll(q.Names)
 	if portal && (op == ops.OpSearch || childCategory || childSchema) {
-		data, err := json.Marshal(q)
-		if err != nil {
-			return output.Fail(err)
-		}
-		code := "async () => { const q = " + string(data) + ";\n" + portalSearch + "\n}"
-		res := sess.Call(ctx, search, map[string]string{"code": code})
-		if res.OK && op == "schema" {
-			var out struct{ Tools []listedTool }
-			if json.Unmarshal(res.Data, &out) != nil {
-				return output.Fail(output.New(output.CodeProtocol, "invalid portal catalog response"))
-			}
-			for _, n := range q.Names {
-				if !slices.ContainsFunc(out.Tools, func(t listedTool) bool { return t.Name == n }) {
-					return output.Fail(output.Newf(output.CodeToolNotFound, "no child tool %q; request facade schemas separately", n))
-				}
-			}
-		}
-		return res
+		return portalCatalog(ctx, sess, search, q)
 	}
 	if childSchema {
 		return output.Fail(output.New(output.CodeToolNotFound, "unknown tool; run mcli tools"))
@@ -442,11 +443,12 @@ func (ts toolSet) hasAll(names []string) bool {
 	return true
 }
 
-// Only translate the unambiguous server/tool separator. Preserve native
-// codemode access for aliases, different gateway catalogs and raw names.
+// Native codemode keys remain literal. Proxy aliases map to a single JS key;
+// never probe other spellings by executing a second call.
 const portalExecute = `/* @codemode unwrap-mcp-results */ async () => {
+const portalKey = name => name.replaceAll("-", "_").replaceAll("__", "_");
 const tools = new Proxy({
-  call: (name, args = {}) => codemode[name.replace("__", "_")](args)
+  call: (name, args = {}) => codemode[portalKey(name)](args)
 }, {
   get(target, server) {
     if (typeof server !== "string" || server === "then" || server === "toJSON") return undefined;
@@ -455,20 +457,9 @@ const tools = new Proxy({
       get(obj, method) {
         if (typeof method !== "string" || method === "then" || method === "toJSON") return undefined;
         if (method in obj) return Reflect.get(obj, method);
-        return (args = {}) => codemode[server + "_" + method](args);
+        return (args = {}) => codemode[portalKey(server + "_" + method)](args);
       }
     });
   }
 });
 `
-
-// Query values are always JSON literals. Limit results before they cross
-// the portal boundary; the complete child catalog can be several MB.
-const portalSearch = `
-const tools = (await codemode.tools()).filter(t => {
-  if (q.names) return q.names.includes(t.name);
-  if (q.category && !t.name.startsWith(q.category + "_") && !t.name.startsWith(q.category + "-")) return false;
-  const text = (t.name + " " + (t.description || "")).toLowerCase();
-  return (q.words || []).every(word => text.includes(word));
-}).slice(0, q.limit || undefined);
-return { count: tools.length, tools: q.names ? tools : tools.map(t => ({name:t.name, description:t.description})) };`
