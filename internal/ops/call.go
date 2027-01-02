@@ -11,7 +11,7 @@ import (
 // CallArgs invokes an advertised tool with exact raw JSON arguments over IPC.
 type CallArgs struct {
 	Name string                     `json:"name"`
-	Args map[string]json.RawMessage `json:"args,omitempty"`
+	Args map[string]json.RawMessage `json:"args"`
 }
 
 // Call preserves ordinary MCP results without applying MetaMCP's private

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -43,7 +44,7 @@ func TestRemote(t *testing.T) {
 					Params struct {
 						Name      string
 						Cursor    string
-						Arguments map[string]string
+						Arguments json.RawMessage
 					}
 				}
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -84,7 +85,14 @@ func TestRemote(t *testing.T) {
 					result = resp
 				case "tools/call":
 					calls.Add(1)
-					a := req.Params.Arguments
+					rawArgs := bytes.TrimSpace(req.Params.Arguments)
+					if len(rawArgs) == 0 || rawArgs[0] != '{' {
+						t.Errorf("tools/call %s: expected JSON object arguments, got %q", req.Params.Name, string(rawArgs))
+					}
+					var a map[string]string
+					if err := json.Unmarshal(rawArgs, &a); err != nil {
+						t.Errorf("tools/call %s: invalid arguments %q: %v", req.Params.Name, string(rawArgs), err)
+					}
 					code := a["code"]
 					if strings.Contains(code, "failFixture") || a["arg"] == "failFixture" {
 						msg := strings.Join([]string{"ReferenceError: Unknown tool: github__get_me", h.Get("Authorization"), h.Get("CF-Access-Client-Id"), h.Get("CF-Access-Client-Secret")}, " ")
