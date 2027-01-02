@@ -185,11 +185,12 @@ func verifyConn(ctx context.Context, conn *mcpconn.Conn) ([]string, error) {
 func (a *app) searchCommand() *cobra.Command {
 	var args ops.SearchArgs
 	cmd := &cobra.Command{
-		Use:   "search <query...>",
+		Use:   "search [query...]",
 		Short: "Find tools by describing the capability you need",
 		Long: `CF portal: keyword search ranks name hits first. Check total before
 raising --limit. If no tool matches every word, partial matches are shown.
-Use mcli schema github_get_me for inputs. No semantic mode, cursor or audit note.
+Use mcli schema github_get_me for inputs. A category alone also works on CF.
+No semantic mode, cursor or audit note.
 
 Legacy MetaMCP (search_tools):
 
@@ -201,10 +202,10 @@ before calling the tool; do not guess omitted arguments.`,
 		Example: `  mcli search github pull request
   mcli search "send email" --limit 10
   mcli search issues --category linear`,
-		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, words []string) error {
 			args.Query = strings.TrimSpace(strings.Join(words, " "))
-			if args.Query == "" {
+			args.Category = strings.TrimSpace(args.Category)
+			if args.Query == "" && args.Category == "" {
 				return output.New(output.CodeUsage, "query is empty")
 			}
 			switch args.Mode {
@@ -218,6 +219,9 @@ before calling the tool; do not guess omitted arguments.`,
 			cfg, err := a.resolve()
 			if err != nil {
 				return a.setResult(output.Fail(err))
+			}
+			if args.Query == "" && cfg.Legacy() {
+				return output.New(output.CodeUsage, "legacy MetaMCP requires a search query")
 			}
 			return a.setResult(a.run(cmd.Context(), cfg, ops.OpSearch, args, 0))
 		},

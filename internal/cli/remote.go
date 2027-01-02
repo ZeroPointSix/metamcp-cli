@@ -366,6 +366,9 @@ func (a *app) remoteWithSession(ctx context.Context, cfg *config.Resolved, op st
 	var q query
 	if op == ops.OpSearch {
 		s := args.(ops.SearchArgs)
+		if !portal && s.Query == "" {
+			return output.Fail(output.New(output.CodeUsage, "a category-only search requires a CF portal")), false
+		}
 		if meta && !portal {
 			return sess.Search(ctx, s), false
 		}

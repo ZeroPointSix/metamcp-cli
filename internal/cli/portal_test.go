@@ -84,6 +84,7 @@ func TestPortalExecution(t *testing.T) {
 		{`async () => 5`, "5", ""},
 		{`/* @codemode unwrap-mcp-results */ async () => {throw new Error("ran")}`, "ran", "throw"},
 		{`async () => 1; return 2`, "2", ""},
+		{`async () => 1, () => {throw new Error("do not run")}`, "null", "W_NO_RETURN"},
 		{`await Promise.resolve(1)`, "null", "W_NO_RETURN"},
 		{`return null`, "null", ""},
 		{`return 'undefined'`, `"undefined"`, ""},
@@ -147,6 +148,10 @@ func TestPortalStatus(t *testing.T) {
 	}
 	r := portalUnwrap(output.SuccessValue("partial\n--- TRUNCATED ---\nResponse was ~28000 characters"))
 	if r.ExitCode() != 5 || r.Meta.OriginalLength != 28000 {
+		t.Fatal(r)
+	}
+	r = portalUnwrap(output.SuccessValue("partial\n--- TRUNCATED ---\nResponse was ~32,446 tokens."))
+	if r.ExitCode() != 5 || !r.Meta.Truncated || r.Meta.OriginalLength != 0 {
 		t.Fatal(r)
 	}
 	if r := portalUnwrap(output.SuccessValue("unexpected")); r.OK || r.Error.Code != output.CodeProtocol {

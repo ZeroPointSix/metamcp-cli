@@ -214,6 +214,9 @@ func TestRemote(t *testing.T) {
 					t.Fatalf("expected portal daemon running, got %v", st)
 				}
 				if mode == "portal" {
+					if r := e.mustOK("", "search", "--category", "github", "--note", "intent"); !strings.Contains(r.stdout, "github_get_me") || !strings.Contains(r.stdout, "W_NOTE_IGNORED") {
+						t.Fatalf("category-only search: %s", r.stdout)
+					}
 					before := calls.Load()
 					large := `const largeFixture="` + strings.Repeat("x", 1<<20) + `"; return largeFixture.length;`
 					if e.mustOK(large, "execute", "-").json["data"] != float64(1<<20) {

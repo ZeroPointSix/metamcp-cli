@@ -55,7 +55,9 @@ func portalLimit(n int) *output.Result {
 	return res
 }
 
-var gatewayCut = regexp.MustCompile(`(?m)^--- TRUNCATED ---\r?\n(?:Response was ~?([0-9]+))?`)
+// Some gateways report approximate token counts, not character lengths.
+// Do not silently turn e.g. "~32,446 tokens" into an original length of 32.
+var gatewayCut = regexp.MustCompile(`(?m)^--- TRUNCATED ---\r?(?:\n|$)(?:Response was ~?([0-9,]+) characters\b)?`)
 
 // An upstream error is not evidence that a write failed. Never replay it.
 func portalStatus(res *output.Result) *output.Result {
@@ -69,7 +71,7 @@ func portalStatus(res *output.Result) *output.Result {
 		return res
 	}
 	if match := gatewayCut.FindStringSubmatch(text); match != nil {
-		n, _ := strconv.Atoi(match[1])
+		n, _ := strconv.Atoi(strings.ReplaceAll(match[1], ",", ""))
 		return portalLimit(n)
 	}
 	return res

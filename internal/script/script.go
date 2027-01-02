@@ -165,7 +165,9 @@ func PortalCode(code string) string {
 	if !strings.HasPrefix(expr, "async () =>") && !strings.HasPrefix(expr, "() =>") {
 		return code
 	}
-	check := api.Transform("("+expr+"\n)", api.TransformOptions{Loader: api.LoaderJS, LogLevel: api.LogLevelSilent})
+	// A computed key requires one AssignmentExpression, unlike parentheses
+	// which would accept a comma expression and invoke its final operand.
+	check := api.Transform("({["+expr+"\n]: 0})", api.TransformOptions{Loader: api.LoaderJS, LogLevel: api.LogLevelSilent})
 	if len(check.Errors) != 0 {
 		return code
 	}
