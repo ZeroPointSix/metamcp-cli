@@ -28,8 +28,10 @@ import (
 const (
 	// MaxSourceBytes bounds the file mcli is willing to read.
 	MaxSourceBytes = 256 << 10
-	// MaxCodeBytes is the server's Code Mode input limit.
+	// MaxCodeBytes is the legacy Code Mode input limit.
 	MaxCodeBytes = 65536
+	// MaxPortalBytes is a client safety bound, not a promise by the gateway.
+	MaxPortalBytes = 4 << 20
 
 	wrapPrefix   = "(async () => {\n"
 	wrapSuffix   = "\n})"
@@ -51,16 +53,24 @@ type Prepared struct {
 
 // Read loads a script from path, or from stdin when path is "-".
 func Read(path string, stdin io.Reader) ([]byte, string, error) {
-	return readInput(path, stdin, "script", output.CodeScriptTooLarge)
+	return ReadLimit(path, stdin, MaxSourceBytes)
+}
+
+func ReadLimit(path string, stdin io.Reader, limit int) ([]byte, string, error) {
+	return readInput(path, stdin, "script", output.CodeScriptTooLarge, limit)
 }
 
 // ReadJSON uses the same bounded reader, but argument errors are usage errors.
 func ReadJSON(path string, stdin io.Reader) ([]byte, error) {
-	data, _, err := readInput(path, stdin, "JSON arguments", output.CodeUsage)
+	return ReadJSONLimit(path, stdin, MaxSourceBytes)
+}
+
+func ReadJSONLimit(path string, stdin io.Reader, limit int) ([]byte, error) {
+	data, _, err := readInput(path, stdin, "JSON arguments", output.CodeUsage, limit)
 	return data, err
 }
 
-func readInput(path string, stdin io.Reader, kind, limitCode string) ([]byte, string, error) {
+func readInput(path string, stdin io.Reader, kind, limitCode string, limit int) ([]byte, string, error) {
 	var (
 		data []byte
 		err  error
@@ -68,20 +78,20 @@ func readInput(path string, stdin io.Reader, kind, limitCode string) ([]byte, st
 	)
 	if path == "-" {
 		name = "stdin.ts"
-		data, err = io.ReadAll(io.LimitReader(stdin, MaxSourceBytes+1))
+		data, err = io.ReadAll(io.LimitReader(stdin, int64(limit)+1))
 	} else {
 		var f *os.File
 		f, err = os.Open(path)
 		if err == nil {
 			defer f.Close()
-			data, err = io.ReadAll(io.LimitReader(f, MaxSourceBytes+1))
+			data, err = io.ReadAll(io.LimitReader(f, int64(limit)+1))
 		}
 	}
 	if err != nil {
 		return nil, name, output.Newf(output.CodeUsage, "read %s: %v", kind, err)
 	}
-	if len(data) > MaxSourceBytes {
-		return nil, name, output.Newf(limitCode, "%s: input exceeds the %d KiB limit", kind, MaxSourceBytes>>10)
+	if len(data) > limit {
+		return nil, name, output.Newf(limitCode, "%s: input exceeds the %d KiB limit imposed by the CLI", kind, limit>>10)
 	}
 	return data, name, nil
 }
@@ -99,6 +109,10 @@ func loaderFor(name string) api.Loader {
 
 // Prepare validates and transpiles a script.
 func Prepare(src []byte, name string) (*Prepared, error) {
+	return PrepareLimit(src, name, MaxCodeBytes)
+}
+
+func PrepareLimit(src []byte, name string, limit int) (*Prepared, error) {
 	src = bytes.TrimPrefix(src, []byte("\xef\xbb\xbf"))
 	text := strings.ReplaceAll(string(src), "\r\n", "\n")
 	if strings.TrimSpace(text) == "" {
@@ -120,7 +134,10 @@ func Prepare(src []byte, name string) (*Prepared, error) {
 	body := strings.TrimRight(string(result.Code), " \t\r\n")
 	body = strings.TrimSuffix(body, ";")
 	code := submitPrefix + body + submitSuffix
-	if len(code) > MaxCodeBytes {
+	if len(code) > limit {
+		if limit != MaxCodeBytes {
+			return nil, output.Newf(output.CodeScriptTooLarge, "transpiled script is %d bytes; CLI limit is %d", len(code), limit)
+		}
 		return nil, output.Newf(output.CodeScriptTooLarge,
 			"transpiled script is %d bytes; the server accepts at most %d", len(code), MaxCodeBytes)
 	}
@@ -130,6 +147,29 @@ func Prepare(src []byte, name string) (*Prepared, error) {
 		p.smap = sm
 	}
 	return p, nil
+}
+
+// PortalCode also accepts a standalone arrow copied from the native portal.
+// Validate the entire expression with esbuild: a prefix alone would also
+// match an arrow followed by other statements, which must never be dropped.
+func PortalCode(code string) string {
+	body, ok := strings.CutPrefix(code, submitPrefix+wrapPrefix)
+	if !ok {
+		return code
+	}
+	body, ok = strings.CutSuffix(body, wrapSuffix+submitSuffix)
+	if !ok {
+		return code
+	}
+	expr := strings.TrimSuffix(strings.TrimSpace(body), ";")
+	if !strings.HasPrefix(expr, "async () =>") && !strings.HasPrefix(expr, "() =>") {
+		return code
+	}
+	check := api.Transform("("+expr+"\n)", api.TransformOptions{Loader: api.LoaderJS, LogLevel: api.LogLevelSilent})
+	if len(check.Errors) != 0 {
+		return code
+	}
+	return submitPrefix + expr + submitSuffix
 }
 
 func syntaxError(msg api.Message, lines []string, name string) error {

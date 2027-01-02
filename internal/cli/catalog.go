@@ -60,7 +60,10 @@ func (a *app) toolsCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "tools [--category <server>]",
 		Short: "List the endpoint's tools by server (fast; no search ranking)",
-		Long: `List tool names from the endpoint's catalog (tools.list in the sandbox).
+		Long: `CF portal: list HTTP facade tools. Use --category github for child tools.
+Use mcli search to discover names. --declarations is for legacy MetaMCP only.
+
+Legacy MetaMCP: list tool names from the endpoint's catalog (tools.list in the sandbox).
 
 This reads the cached catalog in a few seconds; "mcli search" ranks tools
 on the server and takes much longer. Without --category, every server and
@@ -70,8 +73,7 @@ summary; add --declarations for TypeScript declarations (newer servers).
 Names are logical names, "<server>__<tool>". Copy them exactly: many contain
 "-", which needs bracket notation in scripts: tools.VPS["run-script"](args).`,
 		Example: `  mcli tools
-  mcli tools --category VPS
-  mcli tools --category github --declarations`,
+  mcli tools --category github`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if declarations && category == "" {
@@ -215,16 +217,19 @@ func similarNames(want string, have []string) []string {
 
 func (a *app) schemaCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "schema <server__tool>...",
+		Use:   "schema <name>...",
 		Short: "Print the full input/output schema of one or more tools",
 		Long: `Print each tool's full input and output JSON Schema, its summary and, on
 newer servers, a TypeScript declaration.
 
-Names are logical names as printed by "mcli search" or "mcli tools"
+CF portal: use the exact name from mcli search, e.g. github_get_me.
+Request facade and child tools separately. Unique separator aliases work.
+
+Legacy MetaMCP: names are logical names as printed by "mcli search" or "mcli tools"
 ("VPS__run-script"); "VPS.run-script" is accepted too. When a name does not
 exist, the error lists spellings that do (for example "_" swapped for "-").`,
-		Example: `  mcli schema VPS__exec
-  mcli schema github__get_me github__list_pull_requests`,
+		Example: `  mcli schema github_get_me
+  mcli schema github_get_me github_create_pull_request`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var names []string
@@ -236,7 +241,7 @@ exist, the error lists spellings that do (for example "_" swapped for "-").`,
 				names = append(names, n)
 			}
 			if len(names) == 0 {
-				return output.New(output.CodeUsage, "no tool name given; pass server__tool (for example VPS__exec)")
+				return output.New(output.CodeUsage, "no tool name given; pass a name from search")
 			}
 			cfg, err := a.resolve()
 			if err != nil {
